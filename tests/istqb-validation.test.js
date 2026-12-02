@@ -7,12 +7,32 @@
  */
 const assert = require('assert')
 const { execSync } = require('child_process')
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+const sharp = require('sharp')
 const { PaseoAranjuezCoreService } = require('../src/server/core-service')
 const { newPrismaClient } = require('../src/server/db')
 const { hashPassword, verifyPassword } = require('../src/server/auth')
 const { build8thWallTargetMetadata } = require('../scripts/prepare-image-targets')
 
 const TEST_DATABASE_URL = 'file:./test.db'
+const QR_TEST_WIDTH = 600
+const QR_TEST_HEIGHT = 800
+const QR_TEST_POSTER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="${QR_TEST_WIDTH}" height="${QR_TEST_HEIGHT}">
+  <rect width="${QR_TEST_WIDTH}" height="${QR_TEST_HEIGHT}" fill="#ffffff" />
+  <rect x="0" y="0" width="120" height="120" fill="#000000" />
+  <rect x="180" y="80" width="400" height="220" fill="#1b4332" />
+</svg>`
+
+function samplePixel(raw, channels, width, x, y) {
+  const offset = (y * width + x) * channels
+  return [raw[offset], raw[offset + 1], raw[offset + 2]]
+}
+
+function brightness(pixel) {
+  return pixel.reduce((sum, channel) => sum + channel, 0) / 3
+}
 
 function prepareTestDatabase() {
   // Aplica las migraciones a una base de datos SQLite de prueba aislada.
@@ -81,7 +101,7 @@ async function runValidationSuite() {
             target: { target_id: 'TGT-01', nombre_tecnico: 'afiche-invierno', image_path: 'img.png', properties: {} },
             content: { media_url: 'video.mp4', condiciones_texto: '2x1 en cafés' },
           },
-          'DIRECCION_MARKETING',
+          'GERENCIA',
           '2026-11-10'
         ),
       /vencido/i
@@ -103,7 +123,7 @@ async function runValidationSuite() {
             target: null,
             content: { media_url: 'video.mp4', condiciones_texto: 'Condiciones' },
           },
-          'DIRECCION_MARKETING',
+          'GERENCIA',
           '2026-11-10'
         ),
       /Imagen Objetivo/i
@@ -166,7 +186,7 @@ async function runValidationSuite() {
         target: { target_id: 'TGT-01', nombre_tecnico: 'afiche-gastro-01', image_path: 'l.png', properties: { width: 480, height: 640 } },
         content: { media_url: 'spot.mp4', condiciones_texto: 'Válido de lunes a jueves de 18:00 a 21:00.' },
       },
-      'DIRECCION_MARKETING',
+      'GERENCIA',
       '2026-11-10'
     )
 
@@ -212,7 +232,7 @@ async function runValidationSuite() {
         target: { target_id: 'TGT-01', nombre_tecnico: 'afiche-gastro-01', image_path: 'l.png', properties: { width: 480, height: 640 } },
         content: { media_url: 'spot_v2.mp4', condiciones_texto: 'Nuevas condiciones extendidas hasta las 22:00.' },
       },
-      'DIRECCION_MARKETING',
+      'GERENCIA',
       '2026-11-10'
     )
 
@@ -262,6 +282,275 @@ async function runValidationSuite() {
     assert.ok(active.imageTargetData.length > 0)
     assert.ok(active.imageTargetData[0].imagePath.startsWith('/image-targets/'))
     assert.strictEqual(active.imageTargetData[0].targetId, 'TGT-01')
+  })
+
+  const tomorrowISO = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const laterISO = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const yesterdayISO = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const baseCampaign = (overrides = {}) => ({
+    campaign_id: 'CMP-VALIDACION',
+    local_id: localId,
+    nombre: 'Campaña de validación',
+    estado: 'EN_PREPARACION',
+    fecha_inicio: tomorrowISO,
+    fecha_fin: laterISO,
+    target: { target_id: 'TGT-VAL', nombre_tecnico: 'afiche-val', image_path: 'l.png', properties: {} },
+    content: { media_url: '/media/promo.png', condiciones_texto: 'Condiciones de prueba' },
+    ...overrides,
+  })
+
+  // PRUEBA 12: fecha de inicio en el pasado
+  await recordTest('TC-12', 'Rechazar campaña cuya fecha de inicio es anterior a hoy', async () => {
+    await assert.rejects(
+      () => service.saveCampaign(baseCampaign({ campaign_id: 'CMP-PASADO', fecha_inicio: yesterdayISO }), 'DIRECCION_MARKETING'),
+      /anterior a hoy/i
+    )
+  })
+
+  // PRUEBA 13: fecha de fin anterior al inicio
+  await recordTest('TC-13', 'Rechazar fecha de fin anterior a la fecha de inicio', async () => {
+    await assert.rejects(
+      () => service.saveCampaign(baseCampaign({ campaign_id: 'CMP-FIN', fecha_fin: yesterdayISO }), 'DIRECCION_MARKETING'),
+      /anterior a la fecha de inicio/i
+    )
+  })
+
+  // PRUEBA 14: campos obligatorios de texto
+  await recordTest('TC-14', 'Rechazar título de campaña vacío con mensaje explicito', async () => {
+    await assert.rejects(
+      () => service.saveCampaign(baseCampaign({ campaign_id: 'CMP-SIN-NOMBRE', nombre: '   ' }), 'DIRECCION_MARKETING'),
+      /obligatorio/i
+    )
+  })
+
+  // PRUEBA 15: URL del CTA
+  await recordTest('TC-15', 'Rechazar URL del CTA que no usa http/https', async () => {
+    await assert.rejects(
+      () =>
+        service.saveCampaign(
+          baseCampaign({
+            campaign_id: 'CMP-CTA',
+            content: {
+              media_url: '/media/promo.png',
+              condiciones_texto: 'Condiciones de prueba',
+              cta_secundaria_url: 'ftp://no-valido',
+            },
+          }),
+          'DIRECCION_MARKETING'
+        ),
+      /CTA secundario/i
+    )
+  })
+
+  // PRUEBA 16: WhatsApp del local
+  await recordTest('TC-16', 'Rechazar WhatsApp de contacto con formato invalido', async () => {
+    await assert.rejects(
+      () =>
+        service.registerLocal(
+          {
+            nombre: 'Local con WhatsApp invalido',
+            rubro: 'Gastronomía',
+            ubicacion: 'Planta baja',
+            contacto_whatsapp: 'abc',
+          },
+          'DIRECCION_MARKETING'
+        ),
+      /WhatsApp/i
+    )
+  })
+
+  // PRUEBA 17: RBAC - Community no crea campañas
+  await recordTest('TC-17', 'Denegar creación de campaña al rol Community Manager', async () => {
+    await assert.rejects(
+      () => service.saveCampaign(baseCampaign({ campaign_id: 'CMP-COM' }), 'COMMUNITY_MANAGER'),
+      /Acceso denegado \(403\)/
+    )
+  })
+
+  // PRUEBA 18: RBAC - solo Gerencia publica
+  await recordTest('TC-18', 'Reservar la publicación de campañas para Gerencia', async () => {
+    await assert.rejects(
+      () =>
+        service.saveCampaign(
+          baseCampaign({ campaign_id: 'CMP-MKT-PUB', estado: 'PUBLICADA' }),
+          'DIRECCION_MARKETING'
+        ),
+      /Solo Gerencia/i
+    )
+    assert.doesNotThrow(() => service.authorizeAdminOperation('GERENCIA', 'updateCampaignStatus'))
+  })
+
+  // PRUEBA 19: RBAC - Producción gestiona assets, Community no
+  await recordTest('TC-19', 'Permitir image targets y medios solo a Producción y Diseño', async () => {
+    assert.strictEqual(service.authorizeAdminOperation('PRODUCCION_DISENO', 'createImageTarget'), true)
+    assert.strictEqual(service.authorizeAdminOperation('PRODUCCION_DISENO', 'storeMedia'), true)
+    assert.throws(
+      () => service.authorizeAdminOperation('COMMUNITY_MANAGER', 'storeMedia'),
+      /Acceso denegado \(403\)/
+    )
+  })
+
+  // PRUEBA 20: RBAC - Tecnología y Operaciones ve telemetría del sistema
+  await recordTest('TC-20', 'Reservar el diagnóstico del sistema para Tecnología y Operaciones', async () => {
+    assert.strictEqual(service.authorizeAdminOperation('TECNOLOGIA_OPERACIONES', 'viewHealth'), true)
+    assert.throws(() => service.authorizeAdminOperation('COMMUNITY_MANAGER', 'viewHealth'), /Acceso denegado \(403\)/)
+    const health = await service.getSystemHealth()
+    assert.strictEqual(health.ok, true)
+    assert.ok(health.eventos >= 1)
+  })
+
+  // PRUEBA 21: RBAC - Gerencia no guarda borradores, solo aprueba/publica
+  await recordTest('TC-21', 'Reservar los borradores de campaña para Dirección de Marketing', async () => {
+    await assert.rejects(
+      () => service.saveCampaign(baseCampaign({ campaign_id: 'CMP-GER-BORRADOR' }), 'GERENCIA'),
+      /Solo Dirección de Marketing/i
+    )
+  })
+
+  // PRUEBA 22: URL pública del QR apunta directamente a la experiencia AR
+  await recordTest('TC-22', 'Construir la URL AR del QR con la base pública y el ID codificado', async () => {
+    const { campaignArUrl } = await import('../src/server/poster-qr.mjs')
+    assert.strictEqual(
+      campaignArUrl('CMP-QR-01', 'https://webar.ejemplo.test/'),
+      'https://webar.ejemplo.test/ar/CMP-QR-01'
+    )
+    assert.strictEqual(campaignArUrl('camp/qr 1', ''), '/ar/camp%2Fqr%201')
+  })
+
+  // PRUEBA 23: QR camuflado en la franja inferior, legible y sin tapar el tracking superior
+  await recordTest('TC-23', 'Incrustar un QR legible en la franja inferior del afiche', async () => {
+    const { composePosterWithQr } = await import('../src/server/poster-qr.mjs')
+    const poster = await sharp(Buffer.from(QR_TEST_POSTER_SVG)).png().toBuffer()
+    const composed = await composePosterWithQr({
+      buffer: poster,
+      campaignId: 'CMP-COMPOSE-QR',
+      baseUrl: 'https://webar.ejemplo.test',
+    })
+
+    assert.strictEqual(composed.url, 'https://webar.ejemplo.test/ar/CMP-COMPOSE-QR')
+    const meta = await sharp(composed.buffer).metadata()
+    assert.strictEqual(meta.width, QR_TEST_WIDTH)
+    assert.strictEqual(meta.height, QR_TEST_HEIGHT)
+    assert.ok(composed.layout.stripHeight <= QR_TEST_HEIGHT * 0.3, 'La franja no debe superar el 30 % del afiche')
+    assert.ok(
+      composed.layout.boxSize + composed.layout.labelHeight + 2 * composed.layout.pad <= composed.layout.stripHeight,
+      'El QR y su etiqueta deben caber en la franja inferior'
+    )
+
+    const { data: raw, info } = await sharp(composed.buffer).raw().toBuffer({ resolveWithObject: true })
+    const qrLeft = composed.layout.qrLeft + composed.layout.quietZone
+    const qrTop = composed.layout.qrTop + composed.layout.quietZone
+    let darkModule = null
+    let lightModule = null
+    for (let y = 0; y < composed.modules.size && (!darkModule || !lightModule); y++) {
+      for (let x = 0; x < composed.modules.size; x++) {
+        const value = composed.modules.data[y * composed.modules.size + x]
+        if (value === 1 && !darkModule) darkModule = [x, y]
+        if (value === 0 && !lightModule) lightModule = [x, y]
+        if (darkModule && lightModule) break
+      }
+    }
+    assert.ok(darkModule && lightModule, 'La matriz QR debe tener módulos claros y oscuros')
+    const centerOf = ([x, y]) => [
+      Math.floor(qrLeft + (x + 0.5) * composed.layout.moduleSize),
+      Math.floor(qrTop + (y + 0.5) * composed.layout.moduleSize),
+    ]
+    const darkPixel = samplePixel(raw, info.channels, QR_TEST_WIDTH, ...centerOf(darkModule))
+    const lightPixel = samplePixel(raw, info.channels, QR_TEST_WIDTH, ...centerOf(lightModule))
+    assert.ok(brightness(darkPixel) < 120, 'Un módulo oscuro debe conservar contraste oscuro')
+    assert.ok(brightness(lightPixel) > 200, 'Un módulo claro debe conservar contraste claro')
+
+    const originalRaw = await sharp(poster).raw().toBuffer({ resolveWithObject: true })
+    assert.deepStrictEqual(
+      samplePixel(originalRaw.data, originalRaw.info.channels, QR_TEST_WIDTH, 20, 20),
+      samplePixel(raw, info.channels, QR_TEST_WIDTH, 20, 20),
+      'El área superior usada para tracking no debe modificarse'
+    )
+  })
+
+  // PRUEBA 24: el target se regenera desde el afiche final y guarda la URL del QR
+  await recordTest('TC-24', 'Regenerar el image target desde el afiche con QR y persistir su URL', async () => {
+    const { composePosterWithQr } = await import('../src/server/poster-qr.mjs')
+    const targetsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webar-qr-'))
+    try {
+      const serviceQr = new PaseoAranjuezCoreService(prisma, { targetsDir })
+      const poster = await sharp(Buffer.from(QR_TEST_POSTER_SVG)).png().toBuffer()
+      const created = await serviceQr.createImageTarget({
+        buffer: poster,
+        mimeType: 'image/png',
+        sizeBytes: poster.length,
+        originalName: 'afiche-con-qr.png',
+        campaignId: 'CMP-SERVICIO-QR',
+        baseUrl: 'https://webar.ejemplo.test',
+      })
+
+      assert.strictEqual(created.qrAccessUrl, 'https://webar.ejemplo.test/ar/CMP-SERVICIO-QR')
+      const originalFile = path.join(targetsDir, path.basename(created.originalPath))
+      assert.ok(fs.existsSync(originalFile), 'El target debe conservar el afiche final con QR')
+      const metadataFile = fs.readdirSync(targetsDir).find((file) => file.endsWith('.json'))
+      const metadata = JSON.parse(fs.readFileSync(path.join(targetsDir, metadataFile), 'utf-8'))
+      assert.strictEqual(metadata.qrAccessUrl, created.qrAccessUrl)
+      const expected = await composePosterWithQr({
+        buffer: poster,
+        campaignId: 'CMP-SERVICIO-QR',
+        baseUrl: 'https://webar.ejemplo.test',
+      })
+      const saved = await sharp(originalFile).metadata()
+      assert.strictEqual(saved.width, QR_TEST_WIDTH)
+      assert.strictEqual(saved.height, QR_TEST_HEIGHT)
+
+      const savedRaw = await sharp(originalFile).raw().toBuffer({ resolveWithObject: true })
+      const qrLeft = expected.layout.qrLeft + expected.layout.quietZone + expected.layout.moduleSize / 2
+      const qrTop = expected.layout.qrTop + expected.layout.quietZone + expected.layout.moduleSize / 2
+      const darkPixel = samplePixel(
+        savedRaw.data,
+        savedRaw.info.channels,
+        QR_TEST_WIDTH,
+        Math.floor(qrLeft),
+        Math.floor(qrTop)
+      )
+      assert.ok(brightness(darkPixel) < 200, 'El afiche guardado debe contener los módulos del QR')
+
+      await service.saveCampaign(
+        baseCampaign({
+          campaign_id: 'CMP-SERVICIO-QR',
+          target: {
+            target_id: 'TGT-QR',
+            nombre_tecnico: 'afiche-con-qr',
+            image_path: created.imagePath,
+            qr_access_url: created.qrAccessUrl,
+            properties: {},
+          },
+        }),
+        'DIRECCION_MARKETING'
+      )
+      const campaigns = await service.listCampaigns()
+      const found = campaigns.find((c) => c.campaign_id === 'CMP-SERVICIO-QR')
+      assert.strictEqual(found.targets[0].qr_access_url, created.qrAccessUrl)
+    } finally {
+      fs.rmSync(targetsDir, { recursive: true, force: true })
+    }
+  })
+
+  // PRUEBA 25: un afiche sin campaña destino no puede generar un QR directo
+  await recordTest('TC-25', 'Rechazar afiches sin identificador de campaña para evitar QR genéricos', async () => {
+    const targetsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webar-qr-'))
+    try {
+      const serviceQr = new PaseoAranjuezCoreService(prisma, { targetsDir })
+      const poster = await sharp(Buffer.from(QR_TEST_POSTER_SVG)).png().toBuffer()
+      await assert.rejects(
+        () =>
+          serviceQr.createImageTarget({
+            buffer: poster,
+            mimeType: 'image/png',
+            sizeBytes: poster.length,
+            originalName: 'afiche-sin-campana.png',
+          }),
+        /identificador de campaña/i
+      )
+    } finally {
+      fs.rmSync(targetsDir, { recursive: true, force: true })
+    }
   })
 
   await prisma.$disconnect()

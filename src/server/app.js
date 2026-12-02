@@ -8,9 +8,21 @@ const fs = require('fs')
 const express = require('express')
 const cors = require('cors')
 const multer = require('multer')
-const QRCode = require('qrcode')
+let posterQrModule = null
+function loadPosterQr() {
+  if (!posterQrModule) {
+    posterQrModule = import('./poster-qr.mjs')
+  }
+  return posterQrModule
+}
+
+function requestBaseUrl(req) {
+  return String(process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '')
+}
 const { PaseoAranjuezCoreService } = require('./core-service')
 const { signToken, requireAuth } = require('./auth')
+const { capabilitiesFor } = require('./permissions')
+const { validateLoginInput } = require('./validation')
 
 const ROOT = path.resolve(__dirname, '..', '..')
 const CLIENT_DIST = path.join(ROOT, 'client', 'dist')
@@ -65,6 +77,15 @@ function createServer(service = new PaseoAranjuezCoreService()) {
   const eventsLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 180 })
   const loginLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 12 })
 
+  const permit = (operation) => (req, res, next) => {
+    try {
+      service.authorizeAdminOperation(req.user.rol, operation)
+      return next()
+    } catch (err) {
+      return res.status(err.statusCode || 403).json({ error: err.message })
+    }
+  }
+
   // ============ ESTÁTICOS ============
   app.use('/image-targets', express.static(TARGETS_DIR))
   app.use('/media', express.static(MEDIA_DIR))
@@ -78,7 +99,7 @@ function createServer(service = new PaseoAranjuezCoreService()) {
   // ============ AUTENTICACIÓN ============
   app.post('/api/v1/auth/login', loginLimiter, async (req, res) => {
     try {
-      const { usuario, password } = req.body || {}
+      const { usuario, password } = validateLoginInput(req.body || {})
       const user = await service.authenticateAdmin(usuario, password)
       if (!user) return res.status(401).json({ error: 'Usuario o contraseña incorrectos.' })
       const token = signToken({
@@ -95,11 +116,17 @@ function createServer(service = new PaseoAranjuezCoreService()) {
       )
       return res.status(200).json({ token, user })
     } catch (err) {
-      return res.status(500).json({ error: 'No se pudo iniciar sesión.' })
+      return res.status(err.statusCode || 500).json({
+        error: err.statusCode ? err.message : 'No se pudo iniciar sesión.',
+      })
     }
   })
 
   app.get('/api/v1/auth/me', requireAuth, (req, res) => res.status(200).json({ user: req.user }))
+
+  app.get('/api/v1/auth/capabilities', requireAuth, (req, res) =>
+    res.status(200).json({ role: req.user.rol, capabilities: capabilitiesFor(req.user.rol) })
+  )
 
   app.post('/api/v1/auth/logout', (req, res) => {
     res.setHeader('Set-Cookie', 'webar_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0')
@@ -113,7 +140,7 @@ function createServer(service = new PaseoAranjuezCoreService()) {
       if (!result.found) return res.status(404).json(result)
       return res.status(200).json(result)
     } catch (err) {
-      return res.status(500).json({ error: err.message })
+      return res.status(err.statusCode || 500).json({ error: err.message })
     }
   })
 
@@ -121,21 +148,17 @@ function createServer(service = new PaseoAranjuezCoreService()) {
     try {
       const result = await service.getActiveCampaignForVisitor(req.params.campaignId)
       if (!result.found) return res.status(404).json({ error: 'Campaña no registrada.' })
-      const base = String(process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '')
-      const targetUrl = `${base}/ar/${encodeURIComponent(req.params.campaignId)}`
-      const size = Math.min(1024, Math.max(128, Number(req.query.size) || 512))
-      const buffer = await QRCode.toBuffer(targetUrl, {
-        type: 'png',
-        width: size,
-        margin: 2,
-        errorCorrectionLevel: 'M',
-        color: { dark: '#1b4332', light: '#ffffff' },
+      const { qrPngForCampaign } = await loadPosterQr()
+      const { buffer } = await qrPngForCampaign({
+        campaignId: req.params.campaignId,
+        baseUrl: requestBaseUrl(req),
+        size: req.query.size,
       })
       res.setHeader('Content-Type', 'image/png')
       res.setHeader('Cache-Control', 'public, max-age=3600')
       return res.send(buffer)
     } catch (err) {
-      return res.status(500).json({ error: err.message })
+      return res.status(err.statusCode || 500).json({ error: err.message })
     }
   })
 
@@ -150,7 +173,7 @@ function createServer(service = new PaseoAranjuezCoreService()) {
   })
 
   // ============ ADMINISTRACIÓN (RBAC) ============
-  app.get('/api/v1/admin/locales', requireAuth, async (req, res) => {
+  app.get('/api/v1/admin/locales', requireAuth, permit('viewLocales'), async (req, res) => {
     try {
       const locales = await service.listLocales()
       return res.status(200).json(locales)
@@ -159,7 +182,7 @@ function createServer(service = new PaseoAranjuezCoreService()) {
     }
   })
 
-  app.post('/api/v1/admin/locales', requireAuth, async (req, res) => {
+  app.post('/api/v1/admin/locales', requireAuth, permit('registerLocal'), async (req, res) => {
     try {
       const local = await service.registerLocal(req.body, req.user.rol)
       return res.status(201).json(local)
@@ -168,7 +191,7 @@ function createServer(service = new PaseoAranjuezCoreService()) {
     }
   })
 
-  app.put('/api/v1/admin/locales/:id', requireAuth, async (req, res) => {
+  app.put('/api/v1/admin/locales/:id', requireAuth, permit('updateLocal'), async (req, res) => {
     try {
       const local = await service.updateLocal(req.params.id, req.body, req.user.rol)
       return res.status(200).json(local)
@@ -177,9 +200,11 @@ function createServer(service = new PaseoAranjuezCoreService()) {
     }
   })
 
-  app.get('/api/v1/admin/campaigns', requireAuth, async (req, res) => {
+  app.get('/api/v1/admin/campaigns', requireAuth, permit('viewCampaigns'), async (req, res) => {
     try {
-      const latestOnly = req.query.versions !== 'all'
+      const allVersions = req.query.versions === 'all'
+      if (allVersions) service.authorizeAdminOperation(req.user.rol, 'viewAllVersions')
+      const latestOnly = !allVersions
       const campaigns = await service.listCampaigns({ latestOnly })
       return res.status(200).json(campaigns)
     } catch (err) {
@@ -187,16 +212,16 @@ function createServer(service = new PaseoAranjuezCoreService()) {
     }
   })
 
-  app.post('/api/v1/admin/campaigns', requireAuth, async (req, res) => {
+  app.post('/api/v1/admin/campaigns', requireAuth, permit('saveCampaign'), async (req, res) => {
     try {
-      const saved = await service.saveCampaign(req.body, req.user.rol, req.body.referenceDate)
+      const saved = await service.saveCampaign(req.body, req.user.rol)
       return res.status(201).json(saved)
     } catch (err) {
       return res.status(err.statusCode || 400).json({ error: err.message })
     }
   })
 
-  app.patch('/api/v1/admin/campaigns/:campaignId/status', requireAuth, async (req, res) => {
+  app.patch('/api/v1/admin/campaigns/:campaignId/status', requireAuth, permit('updateCampaignStatus'), async (req, res) => {
     try {
       const updated = await service.updateCampaignStatus(req.params.campaignId, req.body.estado, req.user.rol)
       return res.status(200).json(updated)
@@ -205,7 +230,7 @@ function createServer(service = new PaseoAranjuezCoreService()) {
     }
   })
 
-  app.put('/api/v1/admin/campaigns/:campaignId/content', requireAuth, async (req, res) => {
+  app.put('/api/v1/admin/campaigns/:campaignId/content', requireAuth, permit('updateCampaignContent'), async (req, res) => {
     try {
       const updated = await service.updateCampaignContent(req.params.campaignId, req.body, req.user.rol)
       return res.status(200).json(updated)
@@ -214,7 +239,7 @@ function createServer(service = new PaseoAranjuezCoreService()) {
     }
   })
 
-  app.get('/api/v1/admin/campaigns/:campaignId/versions', requireAuth, async (req, res) => {
+  app.get('/api/v1/admin/campaigns/:campaignId/versions', requireAuth, permit('viewCampaigns'), async (req, res) => {
     try {
       const versions = await service.listCampaignVersions(req.params.campaignId)
       return res.status(200).json(versions)
@@ -224,7 +249,7 @@ function createServer(service = new PaseoAranjuezCoreService()) {
   })
 
   // ============ IMAGE TARGETS Y MEDIOS AR ============
-  app.get('/api/v1/admin/image-targets', requireAuth, async (req, res) => {
+  app.get('/api/v1/admin/image-targets', requireAuth, permit('viewImageTargets'), async (req, res) => {
     try {
       const targets = await service.listImageTargets()
       return res.status(200).json(targets)
@@ -233,15 +258,16 @@ function createServer(service = new PaseoAranjuezCoreService()) {
     }
   })
 
-  app.post('/api/v1/admin/image-targets', requireAuth, upload.single('file'), async (req, res) => {
+  app.post('/api/v1/admin/image-targets', requireAuth, permit('createImageTarget'), upload.single('file'), async (req, res) => {
     try {
-      service.authorizeAdminOperation(req.user.rol, 'createImageTarget')
       if (!req.file) throw new Error('No se recibió ningún archivo de afiche.')
       const target = await service.createImageTarget({
         buffer: req.file.buffer,
         mimeType: req.file.mimetype,
         sizeBytes: req.file.size,
         originalName: req.file.originalname,
+        campaignId: req.body.campaignId,
+        baseUrl: requestBaseUrl(req),
       })
       return res.status(201).json(target)
     } catch (err) {
@@ -249,9 +275,8 @@ function createServer(service = new PaseoAranjuezCoreService()) {
     }
   })
 
-  app.post('/api/v1/admin/media', requireAuth, upload.single('file'), async (req, res) => {
+  app.post('/api/v1/admin/media', requireAuth, permit('storeMedia'), upload.single('file'), async (req, res) => {
     try {
-      service.authorizeAdminOperation(req.user.rol, 'storeMedia')
       if (!req.file) throw new Error('No se recibió ningún archivo de contenido.')
       const media = await service.storeMedia({
         buffer: req.file.buffer,
@@ -266,9 +291,10 @@ function createServer(service = new PaseoAranjuezCoreService()) {
   })
 
   // ============ REPORTES ============
-  app.get('/api/v1/admin/reports', requireAuth, async (req, res) => {
+  app.get('/api/v1/admin/reports', requireAuth, permit('viewReports'), async (req, res) => {
     try {
       const allVersions = req.query.versions === 'all'
+      if (allVersions) service.authorizeAdminOperation(req.user.rol, 'viewAllVersions')
       const reports = await service.listReports({ latestOnly: !allVersions })
       return res.status(200).json(reports)
     } catch (err) {
@@ -276,11 +302,22 @@ function createServer(service = new PaseoAranjuezCoreService()) {
     }
   })
 
-  app.get('/api/v1/admin/reports/:campaignId', requireAuth, async (req, res) => {
+  app.get('/api/v1/admin/reports/:campaignId', requireAuth, permit('viewReports'), async (req, res) => {
     try {
       const version = req.query.version ? Number(req.query.version) : null
+      if (version !== null && (!Number.isInteger(version) || version < 1)) {
+        return res.status(400).json({ error: 'La versión debe ser un número entero positivo.' })
+      }
       const report = await service.computeCampaignMetrics(req.params.campaignId, version)
       return res.status(200).json(report)
+    } catch (err) {
+      return res.status(err.statusCode || 500).json({ error: err.message })
+    }
+  })
+
+  app.get('/api/v1/admin/health', requireAuth, permit('viewHealth'), async (req, res) => {
+    try {
+      return res.status(200).json(await service.getSystemHealth())
     } catch (err) {
       return res.status(500).json({ error: err.message })
     }

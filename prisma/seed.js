@@ -69,6 +69,24 @@ async function main() {
       rol: 'COMMUNITY_MANAGER',
     },
   })
+  await prisma.usuarioAdministrativo.create({
+    data: {
+      usuario: 'produccion',
+      passwordHash: hashPassword('produccion123'),
+      nombre: 'Pedro Mamani',
+      cargo: 'Producción y Diseño',
+      rol: 'PRODUCCION_DISENO',
+    },
+  })
+  await prisma.usuarioAdministrativo.create({
+    data: {
+      usuario: 'tecnologia',
+      passwordHash: hashPassword('tecnologia123'),
+      nombre: 'Lucía Rojas',
+      cargo: 'Tecnología y Operaciones',
+      rol: 'TECNOLOGIA_OPERACIONES',
+    },
+  })
 
   console.log('Insertando locales comerciales...')
   const cafeAltura = await prisma.local.create({
