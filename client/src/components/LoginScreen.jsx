@@ -8,7 +8,13 @@ export default function LoginScreen({ onLogin }) {
   const [fieldErrors, setFieldErrors] = useState({})
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(false)
-  const showDemo = import.meta.env.VITE_SHOW_DEMO_CREDENTIALS !== 'false'
+  const DEMO_USERS = [
+    { usuario: 'marketing', password: 'marketing123', label: 'Dirección de Marketing' },
+    { usuario: 'gerencia', password: 'gerencia123', label: 'Gerencia' },
+    { usuario: 'produccion', password: 'produccion123', label: 'Producción y Diseño' },
+    { usuario: 'community', password: 'community123', label: 'Community Manager' },
+    { usuario: 'tecnologia', password: 'tecnologia123', label: 'Tecnología y Operaciones' },
+  ]
 
   const submit = async (event) => {
     event.preventDefault()
@@ -22,6 +28,22 @@ export default function LoginScreen({ onLogin }) {
     setError(null)
     try {
       const data = await api.login(usuario.trim(), password)
+      onLogin(data.user)
+    } catch (err) {
+      setError(err.message || 'No se pudo iniciar sesión.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const quickLogin = async (demoUser) => {
+    setUsuario(demoUser.usuario)
+    setPassword(demoUser.password)
+    setFieldErrors({})
+    setError(null)
+    setLoading(true)
+    try {
+      const data = await api.login(demoUser.usuario, demoUser.password)
       onLogin(data.user)
     } catch (err) {
       setError(err.message || 'No se pudo iniciar sesión.')
@@ -85,14 +107,23 @@ export default function LoginScreen({ onLogin }) {
           </button>
         </form>
 
-        {showDemo && (
-          <div className="rounded-xl border border-[#e6e4dc] bg-[#f8f7f3] p-3 text-xs text-[#657069]">
-            <p className="font-semibold text-[#18241e]">Credenciales de demostración</p>
-            <p className="mt-1">marketing / marketing123 · gerencia / gerencia123</p>
-            <p>produccion / produccion123 · tecnologia / tecnologia123</p>
-            <p>community / community123 (solo lectura de campañas)</p>
+        <div className="rounded-xl border border-[#e6e4dc] bg-[#f8f7f3] p-3 space-y-2">
+          <p className="text-xs font-semibold text-[#18241e]">Acceso rápido por rol</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {DEMO_USERS.map((demoUser) => (
+              <button
+                key={demoUser.usuario}
+                type="button"
+                disabled={loading}
+                onClick={() => quickLogin(demoUser)}
+                className="text-left px-3 py-2 rounded-lg border border-[#dcdad2] bg-white hover:bg-[#f0eee6] disabled:opacity-50 transition-colors"
+              >
+                <div className="text-xs font-semibold text-[#1b4332]">{demoUser.label}</div>
+                <div className="text-[11px] text-[#657069]">{demoUser.usuario} / {demoUser.password}</div>
+              </button>
+            ))}
           </div>
-        )}
+        </div>
 
         <p className="text-center text-xs text-[#657069]">
           Si eres visitante, abre el enlace o escanea el QR de la campaña.

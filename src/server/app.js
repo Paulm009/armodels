@@ -116,6 +116,7 @@ function createServer(service = new PaseoAranjuezCoreService()) {
       )
       return res.status(200).json({ token, user })
     } catch (err) {
+      console.error('[login]', err)
       return res.status(err.statusCode || 500).json({
         error: err.statusCode ? err.message : 'No se pudo iniciar sesión.',
       })
