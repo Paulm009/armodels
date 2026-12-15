@@ -2,18 +2,19 @@
 
 Implementación funcional del Proyecto de Grado **"Sistema WebAR basado en Image Tracking para la promoción interactiva de los locales comerciales de Paseo Aranjuez"** (Nicolette Chalup, Carrera de Ingeniería de Sistemas, Universidad Católica Boliviana "San Pablo", Cochabamba – Bolivia).
 
-Stack: **React + Vite** (frontend), **Express** (backend REST), **Prisma + SQLite con migraciones** (persistencia) y **8th Wall** (motor WebAR open-source de Image Tracking).
+La aplicación usa **React y Vite**, **Hono en Cloudflare Workers**, **Cloudflare D1** y el motor WebAR de **8th Wall**.
 
 ## Estructura
 
-- `prisma/schema.prisma`: modelo de datos (7 entidades de la Tabla 2.5) con usuarios administrativos autenticados, locales, campañas versionadas, imágenes objetivo versionadas, contenidos, sesiones y eventos deduplicados.
-- `prisma/migrations/`: migraciones SQL generadas por Prisma Migrate.
-- `prisma/seed.js`: datos iniciales (usuarios con contraseña, locales, campañas versionadas, objetivos y contenidos).
+- `migrations/` define las tablas e índices de D1 para usuarios, locales, campañas, afiches, contenidos, sesiones y eventos.
+- `src/server/d1.js` implementa el acceso a D1 mediante consultas parametrizadas y operaciones atómicas.
+- `src/server/assets.mjs` guarda los archivos cargados en Durable Objects con SQLite y sirve rangos de video.
+- `scripts/seed.mjs` carga los ejemplos en una base local vacía.
 - `src/server/auth.js`: autenticación con scrypt y tokens HMAC; autorización por rol.
 - `src/server/validation.js`: reglas y mensajes de validación del servidor para login, locales, campañas, archivos y parámetros.
 - `src/server/permissions.js`: matriz única de permisos por rol (RBAC).
 - `src/server/core-service.js`: reglas de campañas, validación de archivos, image targets, telemetría y los 7 indicadores operativos (Tabla 2.7).
-- `src/server/app.js`: API REST (pública, autenticación, administración y telemetría), QR público, rate limiting y cabeceras de seguridad.
+- `src/server/worker.mjs` define las rutas públicas y administrativas, la API de telemetría y los límites de solicitudes.
 - `client/src/validation.js`: validación de formularios en el cliente con avisos por campo.
 - `client/src/permissions.js`: utilidades de interfaz que consumen los permisos devueltos por la API.
 - `client/src/views/Assets.jsx`: carga de image targets y medios para Producción y Diseño.
@@ -28,7 +29,7 @@ Stack: **React + Vite** (frontend), **Express** (backend REST), **Prisma + SQLit
 
 ## Requisitos
 
-- Node.js ≥ 18 (probado con Node 22).
+- Node.js 24 y npm.
 - Para probar en un teléfono: **HTTPS** y un navegador compatible.
 - **iOS:** Safari 16.4 o superior (WKWebView 14.3+). **Android:** Chrome/Firefox/Samsung Internet/Edge actualizados.
 - La cámara no funciona por `http://` en red local. Usa un túnel HTTPS (ngrok, Cloudflare Tunnel) o un certificado válido.
@@ -36,16 +37,15 @@ Stack: **React + Vite** (frontend), **Express** (backend REST), **Prisma + SQLit
 ## Puesta en marcha
 
 ```bash
-npm install
+npm ci
 npm run db:migrate
 npm run db:seed
-npm run prepare-targets
 npm run dev
 ```
 
-Abre http://localhost:5173. El frontend de desarrollo proxifica `/api`, `/image-targets` y `/media` al backend en `:3000`.
+Abre [http://localhost:8787](http://localhost:8787). Wrangler sirve la interfaz compilada y la API con almacenamiento local. Al editar la interfaz, ejecuta `npm run build` para regenerar los archivos. Los afiches de ejemplo ya están en el repositorio. `npm run prepare-targets` permite regenerarlos.
 
-Si esos puertos ya están ocupados por otro proceso, `npm run dev` elige automáticamente el siguiente puerto libre para la API y para Vite; la URL exacta se muestra en la consola. Puedes fijarlos con `API_PORT` y `WEB_PORT`.
+Las variables de Vite se configuran en `.env`. Para el Worker local, usa `.dev.vars`. Ambos archivos tienen ejemplos en el repositorio.
 
 ### Credenciales de demostración
 
@@ -57,7 +57,7 @@ Si esos puertos ya están ocupados por otro proceso, `npm run dev` elige automá
 | `tecnologia` | `tecnologia123` | Tecnología y Operaciones |
 | `community` | `community123` | Community Manager |
 
-Cambia estas contraseñas y `AUTH_SECRET` antes de cualquier uso real. Para una demostración sin login, define `AUTH_DISABLED=true` en el servidor (usa el rol Gerencia, con acceso a todas las funcionalidades).
+Usa estas cuentas en local después de ejecutar el seed. `VITE_SHOW_DEMO_CREDENTIALS=true` habilita los botones de acceso rápido. `AUTH_DISABLED=true` en `.dev.vars` habilita el acceso con rol Gerencia desde el host local.
 
 ### Funcionalidades por rol
 
@@ -77,12 +77,7 @@ Tecnología y Operaciones o Gerencia pueden abrir **Programar tarjeta NFC**, ele
 
 ### Probar desde el celular
 
-La cámara exige un contexto seguro. Opciones recomendadas:
-
-1. Túnel HTTPS: `ngrok http 5173` o `cloudflared tunnel --url http://localhost:5173`. Abre la URL HTTPS del túnel.
-2. Producción local: `npm run build` y `npm start`, detrás de un proxy HTTPS.
-
-No uses `http://<IP-LAN>:5173` para la experiencia AR: el navegador bloqueará la cámara.
+Usa la URL HTTPS de producción o prueba con un túnel HTTPS hacia `http://localhost:8787`. Configura una URL pública apropiada en el entorno de compilación y en el Worker cuando necesites generar enlaces imprimibles desde otro dominio.
 
 ## Experiencia pública y QR
 
@@ -91,27 +86,32 @@ No uses `http://<IP-LAN>:5173` para la experiencia AR: el navegador bloqueará l
 - Los reportes aceptan fechas inicial y final inclusivas (`from` y `to`) en la zona horaria de Cochabamba; la pantalla también permite filtrar y exportar ese período.
 - Configura `PUBLIC_BASE_URL` con la URL HTTPS pública para que los QR impresos apunten al dominio correcto.
 
-## Producción
+## Producción en Cloudflare
+
+El Worker `armodels-production` sirve [armodels.dsmerch.com](https://armodels.dsmerch.com). `wrangler.jsonc` asocia el Worker a todas las rutas del subdominio. El registro DNS proxificado usa una dirección reservada para servir el sitio desde Cloudflare y una regla del subdominio redirige HTTP a HTTPS.
+
+D1 conserva los datos relacionales. Workers Static Assets entrega la interfaz y los Durable Objects con SQLite almacenan los afiches y medios. Las cargas nuevas generan el QR, la miniatura, el recorte y la luminancia en el navegador, con la geometría de 8th Wall. Los archivos migrados conservan sus bytes y URLs.
+
+GitHub Actions ejecuta las pruebas y compila cada pull request. En `main`, aplica las migraciones pendientes de D1, despliega y comprueba el endpoint de salud. Usa el secreto de repositorio `CLOUDFLARE_API_TOKEN` y el secreto `AUTH_SECRET` del Worker. Conserva el valor de `AUTH_SECRET` durante los despliegues para mantener la validez de las sesiones emitidas.
 
 ```bash
+npm ci
+npm test
 npm run build
-NODE_ENV=production npm start
+npm run db:deploy
+npm run deploy
 ```
 
-Define al menos:
+El plan Free aplica cuotas diarias a Workers, D1 y Durable Objects. [Workers](https://developers.cloudflare.com/workers/platform/limits/), [D1](https://developers.cloudflare.com/d1/platform/limits/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/).
 
-```dotenv
-DATABASE_URL="file:./dev.db"
-PORT=3000
-NODE_ENV=production
-PUBLIC_BASE_URL="https://tu-dominio.example"
-AUTH_SECRET="un-secreto-largo-y-aleatorio"
-CORS_ORIGINS="https://tu-dominio.example"
-```
+### Copia de la instalación anterior
 
-En producción, `AUTH_SECRET` debe tener al menos 32 caracteres y `AUTH_DISABLED` debe permanecer en `false`; el servidor se negará a arrancar si no se cumplen esas condiciones. Si `CORS_ORIGINS` queda vacío, las solicitudes de mismo origen siguen funcionando y no se habilita acceso CORS desde otros sitios.
+La base de NarcServ está en `/var/lib/armodels/production.db`. Crea una copia consistente con la API de backup de SQLite y transfiere también los directorios `/var/lib/armodels/media` y `/var/lib/armodels/image-targets`. Conserva el respaldo fuera de Git.
 
-Express sirve la API, los estáticos y la SPA. Para HTTPS se recomienda un proxy inverso (Caddy, Nginx o un túnel) delante del puerto 3000.
+1. Aplica las migraciones a la base D1 de destino.
+2. Genera el SQL de datos con `python scripts/export-legacy-d1.py <respaldo.db> <datos.sql>` y cárgalo con `npx wrangler d1 execute DB --remote --file <datos.sql>`. El modo `--verify` compara el respaldo con una exportación D1 de las siete tablas de aplicación.
+3. Activa temporalmente `IMPORT_SECRET` en el Worker de destino. Define el mismo valor en el entorno de `node scripts/import-legacy-assets.mjs <directorio-del-respaldo> <URL-del-Worker>`. El script comprueba los bytes después de cada carga. Retira el secreto del Worker al terminar.
+4. Comprueba las rutas públicas, los rangos de video y los recursos de las campañas antes de asociar el dominio al Worker.
 
 ## 8th Wall
 
@@ -128,7 +128,7 @@ npm test
 npm run build
 ```
 
-La suite `tests/istqb-validation.test.js` usa una base SQLite de prueba con migraciones y sus 33 casos cubren reglas de publicación, RBAC, fechas inclusivas de Bolivia, asociación de QR, varios afiches y contenidos, validación de archivos, deduplicación, intervalos de seguimiento, versionado, compatibilidad con Android 10+, configuración HTTPS y reportes por período.
+La suite `tests/istqb-validation.test.js` usa D1 local mediante Miniflare con las migraciones de producción y sus 33 casos cubren reglas de publicación, RBAC, fechas inclusivas de Bolivia, asociación de QR, varios afiches y contenidos, validación de archivos, deduplicación, intervalos de seguimiento, versionado, compatibilidad con Android 10+, configuración HTTPS y reportes por período.
 
 ## Limitaciones documentadas
 

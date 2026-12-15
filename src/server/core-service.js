@@ -1,14 +1,13 @@
 /**
  * ============================================================================
  * SERVICIO DE APLICACIÓN Y ANALÍTICA DE CAMPAÑAS - PASEO ARANJUEZ
- * Backend funcional respaldado por Prisma (SQLite + migraciones).
+ * Backend funcional respaldado por Cloudflare D1.
  * Implementa OE1, OE2, OE3, OE6 y OE7 (Secciones 2.6 a 2.11 del Marco Teórico).
  * ============================================================================
  */
-const path = require('path')
-const fs = require('fs')
-const { getPrismaClient } = require('./db')
+const { posix: path } = require('node:path')
 const { verifyPassword } = require('./auth')
+const { imageDimensions } = require('./image-dimensions')
 const { assertCan, can } = require('./permissions')
 const {
   validateLoginInput,
@@ -18,14 +17,6 @@ const {
   validateCampaignIdParam,
   validateDateQuery,
 } = require('./validation')
-
-let posterQrModule = null
-function loadPosterQr() {
-  if (!posterQrModule) {
-    posterQrModule = import('./poster-qr.mjs')
-  }
-  return posterQrModule
-}
 
 const EVENT_TYPES = new Set([
   'SESSION_OPEN',
@@ -47,9 +38,6 @@ const ALLOWED_MIME_SIGNATURES = {
 }
 
 const CAMPAIGN_STATES = ['EN_PREPARACION', 'PUBLICADA', 'ARCHIVADA']
-const TARGETS_DIR = path.resolve(__dirname, '..', '..', 'image-targets')
-const MEDIA_DIR = path.resolve(__dirname, '..', '..', 'public', 'media')
-
 function parseDate(value) {
   if (value instanceof Date) return value
   if (typeof value === 'string' && value) {
@@ -90,8 +78,6 @@ function utcBoundsForBoliviaDates(from, to) {
   return bounds
 }
 
-const ROOT = path.resolve(__dirname, '..', '..')
-
 function safeTargetName(value) {
   return path.basename(String(value || '').replace(/\\/g, '/'))
 }
@@ -104,46 +90,6 @@ function normalizeTargetAsset(value, fallbackFile) {
   if (clean.startsWith('image-targets/')) return `/${clean}`
   if (clean.includes('/')) return `/${clean}`
   return `/image-targets/${clean}`
-}
-
-function localPathFromUrl(value) {
-  if (!value || typeof value !== 'string') return null
-  if (/^https?:/i.test(value)) return null
-  let clean = value.replace(/\\/g, '/').replace(/^\/+/, '')
-  if (!clean) return null
-  // Las URLs públicas /media/... viven físicamente en public/media/...
-  if (clean.startsWith('media/')) clean = `public/${clean}`
-  return path.join(ROOT, clean)
-}
-
-function assertTargetAssets(target) {
-  const name = safeTargetName(target.nombre_tecnico || target.name || '')
-  const imagePath = target.image_path || target.imagePath || ''
-  const metadataPath = name ? path.join(TARGETS_DIR, `${name}.json`) : null
-  const hasMetadata = metadataPath && fs.existsSync(metadataPath)
-
-  if (hasMetadata) {
-    const expectedImage = localPathFromUrl(imagePath) || path.join(TARGETS_DIR, `${name}_luminance.png`)
-    if (expectedImage && !fs.existsSync(expectedImage)) {
-      throw new Error(`La imagen del objetivo '${name}' no existe en el servidor. Vuelve a generarla antes de publicar.`)
-    }
-    return
-  }
-
-  if (/image-targets\//i.test(imagePath)) {
-    const expectedImage = localPathFromUrl(imagePath)
-    if (expectedImage && !fs.existsSync(expectedImage)) {
-      throw new Error(`La imagen objetivo '${imagePath}' no existe en el servidor.`)
-    }
-  }
-}
-
-function assertMediaAsset(mediaUrl) {
-  if (!mediaUrl || !String(mediaUrl).startsWith('/media/')) return
-  const filePath = localPathFromUrl(mediaUrl)
-  if (filePath && !fs.existsSync(filePath)) {
-    throw new Error(`El contenido '${mediaUrl}' no existe en el servidor. Súbelo de nuevo antes de publicar.`)
-  }
 }
 
 /**
@@ -166,22 +112,6 @@ function validateMp4ForMobile(buffer) {
   }
 }
 
-async function computeContrastScore(filePath) {
-  try {
-    const sharp = await import('sharp').then((m) => m.default)
-    const stats = await sharp(filePath).greyscale().stats()
-    const stdev = stats.channels && stats.channels[0] ? stats.channels[0].stdev : 0
-    return Math.max(0, Math.min(100, Math.round(stdev * 1.6)))
-  } catch {
-    return null
-  }
-}
-
-function publicCampaignUrl(campaignId) {
-  const base = String(process.env.PUBLIC_BASE_URL || process.env.VITE_PUBLIC_URL || '').replace(/\/+$/, '')
-  return `${base}/ar/${encodeURIComponent(campaignId)}`
-}
-
 function assertQrMatchesCampaign(target, campaignId) {
   const qrUrl = target.qr_access_url || target.qrAccessUrl
   if (!qrUrl) return
@@ -198,10 +128,36 @@ function assertQrMatchesCampaign(target, campaignId) {
 }
 
 class PaseoAranjuezCoreService {
-  constructor(prismaClient = null, { targetsDir = TARGETS_DIR, mediaDir = MEDIA_DIR } = {}) {
-    this.prisma = prismaClient || getPrismaClient()
-    this.targetsDir = targetsDir
-    this.mediaDir = mediaDir
+  constructor(repository, { assets, baseUrl = '', checkPassword = verifyPassword }) {
+    this.repository = repository
+    this.assets = assets
+    this.baseUrl = baseUrl
+    this.checkPassword = checkPassword
+  }
+
+  publicCampaignUrl(id) {
+    return `${this.baseUrl}/ar/${encodeURIComponent(id)}`
+  }
+
+  async assertTargetAssets(target) {
+    const name = safeTargetName(target.nombre_tecnico || target.name || '')
+    const imagePath = target.image_path || target.imagePath || ''
+    const metadata = name && await this.assets.readTarget(name)
+    if (metadata) {
+      const expected = /^https?:/i.test(imagePath) ? `/image-targets/${name}_luminance.png` : normalizeTargetAsset(imagePath, `${name}_luminance.png`)
+      if (!await this.assets.exists(expected)) {
+        throw new Error(`La imagen del objetivo '${name}' no existe en el servidor. Vuelve a generarla antes de publicar.`)
+      }
+    } else if (/image-targets\//i.test(imagePath) && !/^https?:/i.test(imagePath) &&
+        !await this.assets.exists(normalizeTargetAsset(imagePath))) {
+      throw new Error(`La imagen objetivo '${imagePath}' no existe en el servidor.`)
+    }
+  }
+
+  async assertMediaAsset(url) {
+    if (url?.startsWith('/media/') && !await this.assets.exists(url)) {
+      throw new Error(`El contenido '${url}' no existe en el servidor. Súbelo de nuevo antes de publicar.`)
+    }
   }
 
   /**
@@ -217,9 +173,9 @@ class PaseoAranjuezCoreService {
    */
   async authenticateAdmin(usuario, password) {
     const credentials = validateLoginInput({ usuario, password })
-    const user = await this.prisma.usuarioAdministrativo.findUnique({ where: { usuario: credentials.usuario } })
+    const user = await this.repository.findUser(credentials.usuario)
     if (!user || !user.activo || !user.passwordHash) return null
-    if (!verifyPassword(credentials.password, user.passwordHash)) return null
+    if (!await this.checkPassword(credentials.password, user.passwordHash)) return null
     return {
       id: user.id,
       usuario: user.usuario,
@@ -268,21 +224,11 @@ class PaseoAranjuezCoreService {
   async registerLocal(localData, userRole = 'DIRECCION_MARKETING') {
     this.authorizeAdminOperation(userRole, 'registerLocal')
     const data = validateLocalInput(localData)
-    return this.prisma.local.create({
-      data: { ...data, activo: localData.activo !== false },
-    })
+    return this.repository.createStore({ ...data, activo: localData.activo !== false })
   }
 
-  async listLocales() {
-    const locales = await this.prisma.local.findMany({
-      orderBy: { nombre: 'asc' },
-      include: { _count: { select: { campanas: true } } },
-    })
-    return locales.map((l) => ({
-      ...l,
-      campanasCount: l._count.campanas,
-      _count: undefined,
-    }))
+  listLocales() {
+    return this.repository.listStores()
   }
 
   async updateLocal(id, data, userRole = 'DIRECCION_MARKETING') {
@@ -294,16 +240,7 @@ class PaseoAranjuezCoreService {
       contacto_whatsapp: data.whatsapp ?? data.contacto_whatsapp,
       descripcion: data.descripcion,
     })
-    return this.prisma.local.update({
-      where: { id },
-      data: {
-        nombre: clean.nombre,
-        rubro: clean.rubro,
-        ubicacion: clean.ubicacion,
-        whatsapp: clean.whatsapp,
-        descripcion: clean.descripcion,
-      },
-    })
+    return this.repository.updateStore(id, clean)
   }
 
   /* ==================== CAMPAÑAS ==================== */
@@ -343,7 +280,7 @@ class PaseoAranjuezCoreService {
       throw err
     }
 
-    const local = await this.prisma.local.findUnique({ where: { id: local_id } })
+    const local = await this.repository.findStore(local_id)
     if (!local) {
       const err = new Error(`El local comercial '${local_id}' no existe.`)
       err.statusCode = 400
@@ -371,217 +308,91 @@ class PaseoAranjuezCoreService {
       }
     }
 
-    const count = await this.prisma.campana.count({ where: { campaignId: campaign_id } })
-    const nextVersion = count + 1
+    const latest = await this.getCampaignById(campaign_id)
+    const nextVersion = (latest?.version || 0) + 1
 
     const normalizedTargets = targets.length ? targets : [{}]
     const normalizedContents = contents.length ? contents : [{}]
 
     if (estado === 'PUBLICADA') {
       for (const target of normalizedTargets) {
-        assertTargetAssets(target)
+        await this.assertTargetAssets(target)
         assertQrMatchesCampaign(target, campaign_id)
       }
-      for (const content of normalizedContents) assertMediaAsset(content.media_url || content.mediaUrl)
+      for (const content of normalizedContents) await this.assertMediaAsset(content.media_url || content.mediaUrl)
     }
 
-    await this.prisma.$transaction(async (tx) => {
-      const campana = await tx.campana.create({
-        data: {
-          campaignId: campaign_id,
-          version: nextVersion,
-          localId: local_id,
-          nombre,
-          estado,
-          fechaInicio: inicio,
-          fechaFin: fin,
-          creadoPor: campaignInput.creado_por || null,
-          aprobadoPor: campaignInput.aprobado_por || null,
-        },
-      })
-
-      const createdTargets = []
-      for (const t of normalizedTargets) {
-        const targetName = t.nombre_tecnico || t.name || `${campaign_id}-target-${createdTargets.length + 1}`
-        const objetivo = await tx.imagenObjetivo.create({
-          data: {
-            targetId: t.target_id || `${campaign_id}-target-${createdTargets.length + 1}`,
-            version: nextVersion,
-            campanaId: campana.id,
-            nombreTecnico: targetName,
-            imagePath: normalizeTargetAsset(t.image_path || t.imagePath, `${targetName}_luminance.png`),
-            thumbnailPath: normalizeTargetAsset(t.thumbnail_path || t.thumbnailPath, `${targetName}_thumbnail.png`),
-            originalPath: normalizeTargetAsset(t.original_path || t.originalPath, `${targetName}_original.png`),
-            propertiesJson: JSON.stringify(t.properties || {}),
-            contrastScore: t.contrast_score ?? t.contrastScore ?? 80,
-            qrAccessUrl: t.qr_access_url || t.qrAccessUrl || publicCampaignUrl(campaign_id),
-          },
-        })
-        createdTargets.push(objetivo)
-      }
-
-      for (let index = 0; index < createdTargets.length; index += 1) {
-        const objetivo = createdTargets[index]
-        const c = normalizedContents.length === 1 ? normalizedContents[0] : normalizedContents[index] || {}
-        await tx.contenido.create({
-          data: {
-            campanaId: campana.id,
-            imagenObjetivoId: objetivo.id,
-            tipoContenido: c.tipo_contenido || c.tipoContenido || 'PANEL_INFORMATIVO',
-            mediaUrl: c.media_url || c.mediaUrl || '',
-            mediaSizeBytes: c.media_size_bytes ?? c.mediaSizeBytes ?? 1024,
-            mediaMimeType: c.media_mime_type || c.mediaMimeType || 'image/png',
-            tituloPromocion: c.titulo_promocion || c.tituloPromocion || nombre,
-            condicionesTexto: c.condiciones_texto || c.condicionesTexto || '',
-            ctaPrimariaLabel: c.cta_primaria_label || c.ctaPrimariaLabel || 'Ver condiciones',
-            ctaSecundariaLabel: c.cta_secundaria_label || c.ctaSecundariaLabel || 'Consultar al local',
-            ctaSecundariaUrl: c.cta_secundaria_url || c.ctaSecundariaUrl || '',
-            overlayConfig: c.overlay_config ? JSON.stringify(c.overlay_config) : null,
-          },
-        })
+    const campaign = {
+      campaignId: campaign_id, version: nextVersion, localId: local_id, nombre, estado,
+      fechaInicio: inicio, fechaFin: fin,
+      creadoPor: campaignInput.creado_por || null,
+      aprobadoPor: campaignInput.aprobado_por || null,
+    }
+    const objectives = normalizedTargets.map((target, index) => {
+      const fallback = `${campaign_id}-target-${index + 1}`
+      const name = target.nombre_tecnico || target.name || fallback
+      return {
+        targetId: target.target_id || fallback,
+        nombreTecnico: name,
+        imagePath: normalizeTargetAsset(target.image_path || target.imagePath, `${name}_luminance.png`),
+        thumbnailPath: normalizeTargetAsset(target.thumbnail_path || target.thumbnailPath, `${name}_thumbnail.png`),
+        originalPath: normalizeTargetAsset(target.original_path || target.originalPath, `${name}_original.png`),
+        propertiesJson: JSON.stringify(target.properties || {}),
+        contrastScore: target.contrast_score ?? target.contrastScore ?? 80,
+        qrAccessUrl: target.qr_access_url || target.qrAccessUrl || this.publicCampaignUrl(campaign_id),
       }
     })
+    const promotions = objectives.map(({ targetId }, index) => {
+      const content = normalizedContents.length === 1 ? normalizedContents[0] : normalizedContents[index] || {}
+      return {
+        targetId,
+        tipoContenido: content.tipo_contenido || content.tipoContenido || 'PANEL_INFORMATIVO',
+        mediaUrl: content.media_url || content.mediaUrl || '',
+        mediaSizeBytes: content.media_size_bytes ?? content.mediaSizeBytes ?? 1024,
+        mediaMimeType: content.media_mime_type || content.mediaMimeType || 'image/png',
+        tituloPromocion: content.titulo_promocion || content.tituloPromocion || nombre,
+        condicionesTexto: content.condiciones_texto || content.condicionesTexto || '',
+        ctaPrimariaLabel: content.cta_primaria_label || content.ctaPrimariaLabel || 'Ver condiciones',
+        ctaSecundariaLabel: content.cta_secundaria_label || content.ctaSecundariaLabel || 'Consultar al local',
+        ctaSecundariaUrl: content.cta_secundaria_url || content.ctaSecundariaUrl || '',
+        overlayConfig: content.overlay_config ? JSON.stringify(content.overlay_config) : null,
+      }
+    })
+    await this.repository.createCampaign(campaign, objectives, promotions)
 
     return this.getCampaignById(campaign_id, nextVersion)
   }
 
   async getCampaignById(campaignId, version = null) {
-    const where = { campaignId }
-    if (version !== null) where.version = version
-    const campanas = await this.prisma.campana.findMany({
-      where,
-      orderBy: { version: 'desc' },
-      include: { local: true, imagenes: true, contenidos: true },
-    })
-    if (campanas.length === 0) return null
-    return serializeCampaign(campanas[0])
+    const [campaign] = await this.repository.campaigns({ campaignId, version, latestOnly: version === null })
+    return campaign ? serializeCampaign(campaign) : null
   }
 
   async listCampaigns({ latestOnly = true } = {}) {
-    const campanas = await this.prisma.campana.findMany({
-      orderBy: [{ campaignId: 'asc' }, { version: 'desc' }],
-      include: { local: true, imagenes: true, contenidos: true },
-    })
-    const serialized = campanas.map(serializeCampaign)
-    if (!latestOnly) return serialized
-    const latest = new Map()
-    for (const c of serialized) {
-      if (!latest.has(c.campaign_id)) latest.set(c.campaign_id, c)
-    }
-    return Array.from(latest.values())
+    return (await this.repository.campaigns({ latestOnly })).map(serializeCampaign)
   }
 
   async listCampaignVersions(campaignId) {
-    const campanas = await this.prisma.campana.findMany({
-      where: { campaignId },
-      orderBy: { version: 'desc' },
-      include: { local: true, imagenes: true, contenidos: true },
-    })
-    return campanas.map(serializeCampaign)
+    return (await this.repository.campaigns({ campaignId })).map(serializeCampaign)
   }
 
-  /* ==================== IMAGE TARGETS Y MEDIOS AR ==================== */
-
-  /**
-   * Lista los image targets 8th Wall disponibles en image-targets/.
-   * Cada entrada expone name, type, properties y las rutas de sus recursos
-   * para que el panel pueda mostrar una vista previa y permitir su selección.
-   */
   async listImageTargets() {
-    let files = []
-    try {
-      files = fs.readdirSync(this.targetsDir)
-    } catch {
-      return []
-    }
-    const targets = []
-    for (const file of files) {
-      if (!file.endsWith('.json')) continue
-      const name = file.replace(/\.json$/, '')
-      try {
-        const raw = JSON.parse(fs.readFileSync(path.join(this.targetsDir, file), 'utf-8'))
-        const resources = raw.resources || {}
-        const luminanceFile = resources.luminanceImage || `${name}_luminance.png`
-        const imagePath = normalizeTargetAsset(raw.imagePath, luminanceFile)
-        const fullImagePath = localPathFromUrl(imagePath)
-        const contrastScore = fullImagePath ? await computeContrastScore(fullImagePath) : null
-        targets.push({
-          name: raw.name || name,
-          type: raw.type || 'PLANAR',
-          properties: raw.properties || {},
-          imagePath,
-          thumbnail: normalizeTargetAsset(null, resources.thumbnailImage || `${name}_thumbnail.png`),
-          originalPath: normalizeTargetAsset(null, resources.originalImage || `${name}_original.png`),
-          resources,
-          contrastScore,
-          contrast_score: contrastScore,
-          qrAccessUrl: raw.qrAccessUrl || undefined,
-        })
-      } catch {
-        /* archivo de metadata corrupto, se omite */
+    const targets = await this.assets.listTargets()
+    return targets.map(({ metadata, contrastScore }) => {
+      const { name, resources = {} } = metadata
+      return {
+        name,
+        type: metadata.type || 'PLANAR',
+        properties: metadata.properties || {},
+        imagePath: normalizeTargetAsset(metadata.imagePath, resources.luminanceImage || `${name}_luminance.png`),
+        thumbnail: normalizeTargetAsset(null, resources.thumbnailImage || `${name}_thumbnail.png`),
+        originalPath: normalizeTargetAsset(null, resources.originalImage || `${name}_original.png`),
+        resources,
+        contrastScore,
+        contrast_score: contrastScore,
+        qrAccessUrl: metadata.qrAccessUrl || undefined,
       }
-    }
-    return targets.sort((a, b) => a.name.localeCompare(b.name))
-  }
-
-  /**
-   * Genera un nuevo image target 8th Wall a partir de un afiche subido.
-   * Primero incrusta en la franja inferior el QR que abre directamente la
-   * campaña y después regenera metadata, luminancia, miniatura, recorte y
-   * original desde esa imagen definitiva: así el afiche impreso y el target
-   * usado por 8th Wall son exactamente el mismo.
-   */
-  async createImageTarget({ buffer, mimeType, sizeBytes, originalName, campaignId, baseUrl }) {
-    const cleanCampaignId = validateCampaignIdParam(campaignId)
-    const safeBase = this.sanitizeFilename(originalName || 'afiche').replace(/\.[^.]+$/, '') || 'afiche'
-    const name = `target_${Date.now()}_${safeBase}`
-    const extension = mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/png' ? 'png' : null
-    if (!extension) {
-      throw new Error(`Formato de afiche no soportado (${mimeType}). Usa PNG o JPG.`)
-    }
-
-    const sharp = await import('sharp').then((m) => m.default)
-    const { composePosterWithQr } = await loadPosterQr()
-    const composed = await composePosterWithQr({ buffer, campaignId: cleanCampaignId, baseUrl })
-    const image = sharp(composed.buffer)
-    const meta = await image.metadata()
-    const magicBytes = Array.from(buffer.subarray(0, 16))
-
-    this.validateUploadedAsset({
-      filename: `${name}.${extension}`,
-      mimeType,
-      sizeBytes,
-      magicBytes,
-      width: meta.width,
-      height: meta.height,
-    })
-
-    const { applyCrop } = await import('@8thwall/image-target-cli/src/apply.js')
-    const { getDefaultCrop } = await import('@8thwall/image-target-cli/src/crop.js')
-
-    const sourceIsLandscape = meta.width >= meta.height
-    const crop = { type: 'PLANAR', geometry: getDefaultCrop(meta, sourceIsLandscape) }
-    await applyCrop(image, crop, this.targetsDir, name, true)
-
-    const dataPath = path.join(this.targetsDir, `${name}.json`)
-    const data = JSON.parse(fs.readFileSync(dataPath, 'utf-8'))
-    data.qrAccessUrl = composed.url
-    fs.writeFileSync(dataPath, JSON.stringify(data, null, 2))
-    const resources = data.resources || {}
-    const luminanceFile = resources.luminanceImage || `${name}_luminance.png`
-    const contrastScore = await computeContrastScore(path.join(this.targetsDir, luminanceFile))
-    return {
-      name: data.name || name,
-      type: data.type || 'PLANAR',
-      properties: data.properties || {},
-      imagePath: normalizeTargetAsset(data.imagePath, luminanceFile),
-      originalPath: normalizeTargetAsset(null, resources.originalImage || `${name}_original.png`),
-      resources,
-      thumbnail: normalizeTargetAsset(null, resources.thumbnailImage || `${name}_thumbnail.png`),
-      qrAccessUrl: composed.url,
-      contrastScore,
-      contrast_score: contrastScore,
-    }
+    }).sort((a, b) => a.name.localeCompare(b.name))
   }
 
   /**
@@ -597,19 +408,12 @@ class PaseoAranjuezCoreService {
       throw new Error(`Formato de contenido no soportado (${mimeType}). Usa PNG, JPG o MP4.`)
     }
 
-    const filename = `${Date.now()}_${this.sanitizeFilename(originalName || `contenido.${extension}`)}`
+    const filename = `${Date.now()}_${crypto.randomUUID().slice(0, 8)}_${this.sanitizeFilename(originalName || `contenido.${extension}`)}`
     const magicBytes = Array.from(buffer.subarray(0, 16))
 
     if (mimeType === 'video/mp4') validateMp4ForMobile(buffer)
 
-    const extra = {}
-    if (mimeType.startsWith('image/')) {
-      const sharp = await import('sharp').then((m) => m.default)
-      const meta = await sharp(buffer).metadata()
-      extra.width = meta.width
-      extra.height = meta.height
-    }
-
+    const extra = mimeType.startsWith('image/') ? imageDimensions(buffer, mimeType) : {}
     this.validateUploadedAsset({
       filename,
       mimeType,
@@ -619,9 +423,7 @@ class PaseoAranjuezCoreService {
       height: extra.height,
     })
 
-    await fs.promises.mkdir(this.mediaDir, { recursive: true })
-    await fs.promises.writeFile(path.join(this.mediaDir, filename), buffer)
-
+    await this.assets.put(`/media/${filename}`, buffer, mimeType)
     return {
       url: `/media/${filename}`,
       filename,
@@ -638,12 +440,10 @@ class PaseoAranjuezCoreService {
   async getActiveCampaignForVisitor(campaignId, referenceDateStr = null) {
     const cleanCampaignId = validateCampaignIdParam(campaignId)
     const cleanDate = validateDateQuery(referenceDateStr, 'La fecha de consulta')
-    const versions = await this.listCampaignVersions(cleanCampaignId)
-    if (!versions.length) {
+    const latest = await this.getCampaignById(cleanCampaignId)
+    if (!latest) {
       return { found: false, status: 'NOT_FOUND', message: 'Campaña no registrada.' }
     }
-    const latest = versions[0]
-    const referenceDate = cleanDate ? parseDate(cleanDate) : new Date()
     const fechaInicio = parseDate(latest.fecha_inicio)
     const fechaFin = parseDate(latest.fecha_fin)
 
@@ -677,8 +477,8 @@ class PaseoAranjuezCoreService {
       }
     }
 
-    const imageTargetData = latest.targets.map((target) => {
-      const metadata = this.readTargetMetadata(target)
+    const imageTargetData = await Promise.all(latest.targets.map(async (target) => {
+      const metadata = await this.readTargetMetadata(target)
       const content = latest.contents.find((item) => item.imagen_objetivo_id === target.id) || latest.content
       return {
         ...metadata,
@@ -687,23 +487,22 @@ class PaseoAranjuezCoreService {
         targetVersion: target.target_version,
         content,
       }
-    })
+    }))
     return {
       found: true,
       status: 'ACTIVE',
       campaign: latest,
       showPromotionalMedia: true,
-      publicUrl: publicCampaignUrl(campaignId),
+      publicUrl: this.publicCampaignUrl(campaignId),
       qrUrl: `/api/v1/public/campaigns/${encodeURIComponent(campaignId)}/qr`,
       imageTargetData,
     }
   }
 
-  readTargetMetadata(target) {
+  async readTargetMetadata(target) {
     const name = safeTargetName(target.nombre_tecnico || target.target_id)
-    const filePath = path.join(this.targetsDir, `${name}.json`)
-    try {
-      const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'))
+    const raw = await this.assets.readTarget(name)
+    if (raw) {
       const resources = raw.resources || {}
       return {
         ...raw,
@@ -713,21 +512,20 @@ class PaseoAranjuezCoreService {
         originalPath: normalizeTargetAsset(null, resources.originalImage || `${name}_original.png`),
         resources,
       }
-    } catch {
-      // Reconstrucción mínima a partir del registro persistido
-      return {
-        imagePath: normalizeTargetAsset(target.image_path, `${name}_luminance.png`),
-        thumbnail: normalizeTargetAsset(target.thumbnail_path, `${name}_thumbnail.png`),
-        originalPath: normalizeTargetAsset(target.original_path, `${name}_original.png`),
-        name,
-        type: 'PLANAR',
-        properties: safeParseJson(target.properties_json, {}),
-        resources: {
-          originalImage: path.basename(target.original_path || ''),
-          thumbnailImage: path.basename(target.thumbnail_path || ''),
-          luminanceImage: path.basename(target.image_path || ''),
-        },
-      }
+    }
+    // Reconstrucción mínima a partir del registro persistido
+    return {
+      imagePath: normalizeTargetAsset(target.image_path, `${name}_luminance.png`),
+      thumbnail: normalizeTargetAsset(target.thumbnail_path, `${name}_thumbnail.png`),
+      originalPath: normalizeTargetAsset(target.original_path, `${name}_original.png`),
+      name,
+      type: 'PLANAR',
+      properties: safeParseJson(target.properties_json, {}),
+      resources: {
+        originalImage: path.basename(target.original_path || ''),
+        thumbnailImage: path.basename(target.thumbnail_path || ''),
+        luminanceImage: path.basename(target.image_path || ''),
+      },
     }
   }
 
@@ -757,15 +555,15 @@ class PaseoAranjuezCoreService {
       }
     }
 
-    const existing = await this.prisma.evento.findUnique({ where: { eventId: eventInput.event_id } })
+    const existing = await this.repository.findEvent(eventInput.event_id)
     if (existing) {
       return { deduplicated: true, event: serializeEvent(existing) }
     }
 
-    const campaignVersion = await this.prisma.campana.findFirst({
-      where: { campaignId: eventInput.campaign_id, version: Number(eventInput.campaign_version) },
-      select: { id: true },
-    })
+    const campaignVersion = await this.repository.statement(
+      'SELECT id FROM campanas WHERE campaign_id = ? AND version = ?',
+      [eventInput.campaign_id, Number(eventInput.campaign_version)]
+    ).first()
     if (!campaignVersion) {
       const err = new Error(`La campaña '${eventInput.campaign_id}' en la versión ${eventInput.campaign_version} no está registrada.`)
       err.statusCode = 404
@@ -788,53 +586,33 @@ class PaseoAranjuezCoreService {
     if (engineVersion) sessionUpdate.engineVersion = engineVersion
     if (appVersion) sessionUpdate.appVersion = appVersion
 
-    await this.prisma.sesion.upsert({
-      where: { sessionId: eventInput.session_id },
-      update: sessionUpdate,
-      create: {
-        sessionId: eventInput.session_id,
-        campaignId: eventInput.campaign_id,
-        campaignVersion: Number(eventInput.campaign_version),
-        accessMechanism: (eventInput.payload && eventInput.payload.accessMechanism) || 'DIRECT_URL',
-        deviceFamily,
-        userAgent,
-        engineVersion,
-        appVersion,
-        cameraReady: eventType === 'CAMERA_READY',
-        scanningStarted: eventType === 'SCANNING_STARTED',
-        startedAt: parseDate(eventInput.client_time) || new Date(),
-      },
-    })
-
-    try {
-      const stored = await this.prisma.evento.create({
-        data: {
-          eventId: eventInput.event_id,
-          sessionId: eventInput.session_id,
-          campaignId: eventInput.campaign_id,
-          campaignVersion: Number(eventInput.campaign_version),
-          targetId: eventInput.target_id || null,
-          targetVersion: eventInput.target_version ? Number(eventInput.target_version) : null,
-          eventType,
-          payload: JSON.stringify(eventInput.payload || {}),
-          deviceFamily,
-          userAgent,
-          engineVersion,
-          appVersion,
-          errorCategory,
-          clientTime: parseDate(eventInput.client_time) || new Date(),
-          schemaVersion: eventInput.schema_version || '1.1.0',
-        },
-      })
-      return { deduplicated: false, event: serializeEvent(stored) }
-    } catch (error) {
-      // Dos reintentos simultáneos pueden chocar con la clave única de event_id.
-      if (error && error.code === 'P2002') {
-        const duplicated = await this.prisma.evento.findUnique({ where: { eventId: eventInput.event_id } })
-        if (duplicated) return { deduplicated: true, event: serializeEvent(duplicated) }
-      }
-      throw error
+    const now = new Date()
+    const clientTime = parseDate(eventInput.client_time) || now
+    const session = {
+      sessionId: eventInput.session_id,
+      campaignId: eventInput.campaign_id,
+      campaignVersion: Number(eventInput.campaign_version),
+      accessMechanism: (eventInput.payload && eventInput.payload.accessMechanism) || 'DIRECT_URL',
+      deviceFamily, userAgent, engineVersion, appVersion,
+      cameraReady: eventType === 'CAMERA_READY',
+      scanningStarted: eventType === 'SCANNING_STARTED',
+      startedAt: clientTime,
     }
+    const result = await this.repository.recordEvent(session, sessionUpdate, {
+      eventId: eventInput.event_id,
+      sessionId: session.sessionId,
+      campaignId: session.campaignId,
+      campaignVersion: session.campaignVersion,
+      targetId: eventInput.target_id || null,
+      targetVersion: eventInput.target_version ? Number(eventInput.target_version) : null,
+      eventType,
+      payload: JSON.stringify(eventInput.payload || {}),
+      deviceFamily, userAgent, engineVersion, appVersion, errorCategory,
+      clientTime,
+      receivedAt: now,
+      schemaVersion: eventInput.schema_version || '1.1.0',
+    })
+    return { deduplicated: result.deduplicated, event: serializeEvent(result.event) }
   }
 
   /**
@@ -842,31 +620,25 @@ class PaseoAranjuezCoreService {
    * devolviendo 'No calculable (N/C)' cuando el denominador es 0.
    */
   async computeCampaignMetrics(campaignId, campaignVersion = null, { from = null, to = null } = {}) {
-    const where = { campaignId }
-    if (campaignVersion !== null) where.campaignVersion = campaignVersion
-    if (from || to) where.clientTime = utcBoundsForBoliviaDates(from, to)
-    const eventos = await this.prisma.evento.findMany({ where, orderBy: { clientTime: 'asc' } })
-    const events = eventos.map(serializeEvent)
-    return computeMetricsFromEvents(campaignId, campaignVersion, events)
+    const events = await this.repository.events({ campaignId, version: campaignVersion, ...utcBoundsForBoliviaDates(from, to) })
+    return computeMetricsFromEvents(campaignId, campaignVersion, events.map(serializeEvent))
   }
 
   async listReports({ latestOnly = true, from = null, to = null } = {}) {
-    const campanas = await this.prisma.campana.findMany({
-      orderBy: [{ campaignId: 'asc' }, { version: 'desc' }],
-      include: { local: true },
-    })
-    const seen = new Set()
-    const selected = latestOnly
-      ? campanas.filter((campaign) => {
-          if (seen.has(campaign.campaignId)) return false
-          seen.add(campaign.campaignId)
-          return true
-        })
-      : campanas
-
+    const [selected, events] = await Promise.all([
+      this.repository.campaigns({ latestOnly }),
+      this.repository.events({ latestOnly, ...utcBoundsForBoliviaDates(from, to) }),
+    ])
+    const grouped = new Map()
+    for (const event of events) {
+      const key = JSON.stringify([event.campaignId, event.campaignVersion])
+      if (!grouped.has(key)) grouped.set(key, [])
+      grouped.get(key).push(serializeEvent(event))
+    }
     const reports = []
     for (const c of selected) {
-      const metrics = await this.computeCampaignMetrics(c.campaignId, c.version, { from, to })
+      const data = grouped.get(JSON.stringify([c.campaignId, c.version])) || []
+      const metrics = computeMetricsFromEvents(c.campaignId, c.version, data)
       reports.push({
         campaignId: c.campaignId,
         title: c.nombre,
@@ -897,11 +669,7 @@ class PaseoAranjuezCoreService {
       throw err
     }
 
-    const latest = await this.prisma.campana.findFirst({
-      where: { campaignId },
-      orderBy: { version: 'desc' },
-      include: { imagenes: true, contenidos: true },
-    })
+    const [latest] = await this.repository.campaigns({ campaignId, latestOnly: true })
     if (!latest) {
       const err = new Error(`La campaña '${campaignId}' no existe.`)
       err.statusCode = 404
@@ -919,16 +687,16 @@ class PaseoAranjuezCoreService {
         throw new Error('No se puede publicar una campaña sin contenido.')
       }
       for (const target of latest.imagenes) {
-        assertTargetAssets({ nombre_tecnico: target.nombreTecnico, image_path: target.imagePath })
+        await this.assertTargetAssets({ nombre_tecnico: target.nombreTecnico, image_path: target.imagePath })
         assertQrMatchesCampaign({ qr_access_url: target.qrAccessUrl }, campaignId)
         if (!latest.contenidos.some((item) => item.imagenObjetivoId === target.id)) {
           throw new Error(`El afiche '${target.nombreTecnico}' no tiene contenido asociado.`)
         }
       }
-      for (const item of latest.contenidos) assertMediaAsset(item.mediaUrl)
+      for (const item of latest.contenidos) await this.assertMediaAsset(item.mediaUrl)
     }
 
-    await this.prisma.campana.update({ where: { id: latest.id }, data: { estado } })
+    await this.repository.updateCampaignStatus(latest, estado)
     return this.getCampaignById(campaignId, latest.version)
   }
 
@@ -936,11 +704,7 @@ class PaseoAranjuezCoreService {
     this.authorizeAdminOperation(userRole, 'updateCampaignContent')
     validateCampaignIdParam(campaignId)
     const cleanContent = validateContentUpdate(content)
-    const latest = await this.prisma.campana.findFirst({
-      where: { campaignId },
-      orderBy: { version: 'desc' },
-      include: { imagenes: true, contenidos: true },
-    })
+    const [latest] = await this.repository.campaigns({ campaignId, latestOnly: true })
     if (!latest) {
       const err = new Error(`La campaña '${campaignId}' no existe.`)
       err.statusCode = 404
@@ -950,73 +714,35 @@ class PaseoAranjuezCoreService {
       throw new Error('La campaña no tiene un contenido registrado que actualizar.')
     }
     const nextVersion = latest.version + 1
-    const nextCampaign = await this.prisma.$transaction(async (tx) => {
-      const createdCampaign = await tx.campana.create({
-        data: {
-          campaignId: latest.campaignId,
-          version: nextVersion,
-          localId: latest.localId,
-          nombre: latest.nombre,
-          estado: latest.estado,
-          fechaInicio: latest.fechaInicio,
-          fechaFin: latest.fechaFin,
-          creadoPor: latest.creadoPor,
-          aprobadoPor: latest.aprobadoPor,
-        },
+    const { id, createdAt, local, imagenes, contenidos, ...campaign } = latest
+    const targetIds = new Map(imagenes.map((target) => [target.id, target.targetId]))
+    const objectives = imagenes.map(({ id, version, campanaId, createdAt, ...target }) => target)
+    const promotions = []
+    for (const { id, campanaId, imagenObjetivoId, createdAt, ...current } of contenidos) {
+      const mediaUrl = cleanContent.media_url || current.mediaUrl
+      await this.assertMediaAsset(mediaUrl)
+      promotions.push({
+        ...current,
+        targetId: targetIds.get(imagenObjetivoId),
+        mediaUrl,
+        mediaSizeBytes: cleanContent.media_size_bytes || current.mediaSizeBytes,
+        mediaMimeType: cleanContent.media_mime_type || current.mediaMimeType,
+        tituloPromocion: cleanContent.titulo_promocion || current.tituloPromocion,
+        condicionesTexto: cleanContent.condiciones_texto || current.condicionesTexto,
+        ctaPrimariaLabel: cleanContent.cta_primaria_label || current.ctaPrimariaLabel,
+        ctaSecundariaLabel: cleanContent.cta_secundaria_label || current.ctaSecundariaLabel,
+        ctaSecundariaUrl: cleanContent.cta_secundaria_url || current.ctaSecundariaUrl,
       })
-
-      const targetIds = new Map()
-      for (const target of latest.imagenes) {
-        const clone = await tx.imagenObjetivo.create({
-          data: {
-            targetId: target.targetId,
-            version: nextVersion,
-            campanaId: createdCampaign.id,
-            nombreTecnico: target.nombreTecnico,
-            imagePath: target.imagePath,
-            thumbnailPath: target.thumbnailPath,
-            originalPath: target.originalPath,
-            propertiesJson: target.propertiesJson,
-            contrastScore: target.contrastScore,
-            qrAccessUrl: target.qrAccessUrl,
-          },
-        })
-        targetIds.set(target.id, clone.id)
-      }
-
-      for (const current of latest.contenidos) {
-        const mediaUrl = cleanContent.media_url || current.mediaUrl
-        assertMediaAsset(mediaUrl)
-        await tx.contenido.create({
-          data: {
-            campanaId: createdCampaign.id,
-            imagenObjetivoId: targetIds.get(current.imagenObjetivoId),
-            tipoContenido: current.tipoContenido,
-            mediaUrl,
-            mediaSizeBytes: cleanContent.media_size_bytes || current.mediaSizeBytes,
-            mediaMimeType: cleanContent.media_mime_type || current.mediaMimeType,
-            tituloPromocion: cleanContent.titulo_promocion || current.tituloPromocion,
-            condicionesTexto: cleanContent.condiciones_texto || current.condicionesTexto,
-            ctaPrimariaLabel: cleanContent.cta_primaria_label || current.ctaPrimariaLabel,
-            ctaSecundariaLabel: cleanContent.cta_secundaria_label || current.ctaSecundariaLabel,
-            ctaSecundariaUrl: cleanContent.cta_secundaria_url || current.ctaSecundariaUrl,
-            overlayConfig: current.overlayConfig,
-          },
-        })
-      }
-      return createdCampaign
-    })
-    return this.getCampaignById(campaignId, nextCampaign.version)
+    }
+    await this.repository.createCampaign({ ...campaign, version: nextVersion }, objectives, promotions)
+    return this.getCampaignById(campaignId, nextVersion)
   }
 
   /** Diagnóstico operativo disponible solo para Tecnología y Operaciones. */
   async getSystemHealth() {
     return {
       ok: true,
-      locales: await this.prisma.local.count(),
-      campanas: await this.prisma.campana.count(),
-      sesiones: await this.prisma.sesion.count(),
-      eventos: await this.prisma.evento.count(),
+      ...await this.repository.health(),
     }
   }
 }

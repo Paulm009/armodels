@@ -9,46 +9,8 @@
 import QRCode from 'qrcode'
 import sharp from 'sharp'
 
-const QR_DARK = '#1b4332'
-const QR_LIGHT = '#ffffff'
-const STRIP_BACKGROUND = '#f8f7f3'
-const STRIP_LABEL = 'ESCANEA Y ABRE LA EXPERIENCIA AR'
-
-/** URL pública que abre directamente la campaña en la experiencia WebAR. */
-export function campaignArUrl(campaignId, baseUrl = '') {
-  const base = String(
-    baseUrl || process.env.PUBLIC_BASE_URL || process.env.VITE_PUBLIC_URL || ''
-  ).replace(/\/+$/, '')
-  return `${base}/ar/${encodeURIComponent(String(campaignId || ''))}`
-}
-
-/**
- * Calcula una franja inferior proporcionada al afiche y un QR nítido: el
- * módulo se dimensiona en píxeles enteros para evitar antihialiasing entre
- * módulos y se reservan 2 módulos de zona tranquila alrededor.
- */
-export function computeQrLayout({ width, height, moduleCount }) {
-  const pad = Math.max(12, Math.round(width * 0.018))
-  const labelHeight = Math.max(20, Math.round(width * 0.028))
-  const stripHeight = Math.max(120, Math.min(Math.round(height * 0.3), Math.round(width * 0.22)))
-  const available = Math.min(width - 2 * pad, stripHeight - labelHeight - 2 * pad)
-  const moduleSize = Math.max(1, Math.floor(available / (moduleCount + 4)))
-  const qrSize = moduleCount * moduleSize
-  const quietZone = 2 * moduleSize
-  const boxSize = qrSize + 2 * quietZone
-
-  return {
-    stripHeight,
-    pad,
-    labelHeight,
-    moduleSize,
-    quietZone,
-    qrSize,
-    boxSize,
-    qrLeft: Math.round((width - boxSize) / 2),
-    qrTop: height - stripHeight + pad + labelHeight,
-  }
-}
+import { campaignArUrl, computeQrLayout, QR_DARK, QR_LIGHT, STRIP_BACKGROUND, STRIP_LABEL } from './qr-layout.mjs'
+export { campaignArUrl, computeQrLayout } from './qr-layout.mjs'
 
 /**
  * Devuelve el afiche final con el QR en la franja inferior. Se usa para
@@ -105,17 +67,4 @@ export async function composePosterWithQr({ buffer, campaignId, baseUrl = '' }) 
     layout,
     modules: { size: qr.modules.size, data: qr.modules.data },
   }
-}
-
-/** QR independiente, con el mismo destino y estilo que el QR del afiche. */
-export async function qrPngForCampaign({ campaignId, baseUrl = '', size = 512 }) {
-  const url = campaignArUrl(campaignId, baseUrl)
-  const buffer = await QRCode.toBuffer(url, {
-    type: 'png',
-    width: Math.min(1024, Math.max(128, Number(size) || 512)),
-    margin: 2,
-    errorCorrectionLevel: 'M',
-    color: { dark: QR_DARK, light: QR_LIGHT },
-  })
-  return { buffer, url }
 }

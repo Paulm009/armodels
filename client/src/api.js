@@ -51,12 +51,7 @@ async function request(path, { method = 'GET', body, keepalive = false } = {}) {
   return data
 }
 
-async function uploadFile(path, file, field = 'file', fields = {}) {
-  const form = new FormData()
-  form.append(field, file)
-  for (const [key, value] of Object.entries(fields)) {
-    if (value !== undefined && value !== null && value !== '') form.append(key, value)
-  }
+async function uploadForm(path, form) {
   const res = await fetch(`${API_BASE}${path}`, {
     method: 'POST',
     headers: authHeaders(),
@@ -73,6 +68,12 @@ async function uploadFile(path, file, field = 'file', fields = {}) {
     throw err
   }
   return data
+}
+
+function uploadFile(path, file) {
+  const form = new FormData()
+  form.set('file', file)
+  return uploadForm(path, form)
 }
 
 export const api = {
@@ -112,8 +113,11 @@ export const api = {
 
   // Image targets y medios AR
   listImageTargets: () => request('/api/v1/admin/image-targets'),
-  createImageTarget: (file, campaignId) =>
-    uploadFile('/api/v1/admin/image-targets', file, 'file', { campaignId }),
+  createImageTarget: async (file, campaignId) => {
+    const { prepareTarget } = await import('./webar/prepareTarget')
+    const baseUrl = import.meta.env.VITE_PUBLIC_URL || new URL(API_BASE || '/', window.location.href).origin
+    return uploadForm('/api/v1/admin/image-targets', await prepareTarget(file, campaignId, baseUrl))
+  },
   uploadMedia: (file) => uploadFile('/api/v1/admin/media', file),
 
   // Público / WebAR

@@ -2,15 +2,17 @@
  * ============================================================================
  * SEED - Datos iniciales del Sistema WebAR Paseo Aranjuez
  * Usuarios RBAC, locales, campañas versionadas, imágenes objetivo y contenidos.
- * Idempotente: limpia las tablas antes de insertar.
+ * Carga ejemplos en una base D1 local vacía.
  * ============================================================================
  */
-const path = require('path')
-const fs = require('fs')
-const { PrismaClient } = require('@prisma/client')
-const { hashPassword } = require('../src/server/auth')
+import path from 'node:path'
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { getPlatformProxy } from 'wrangler'
+import { hashPassword } from '../src/server/auth.js'
+import { D1Repository } from '../src/server/d1.js'
 
-const prisma = new PrismaClient()
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PUBLIC_BASE_URL = String(process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '')
 
 function readTargetMetadata(name) {
@@ -31,81 +33,73 @@ function mediaSize(name) {
   }
 }
 
-async function main() {
-  console.log('Limpiando base de datos...')
-  await prisma.evento.deleteMany()
-  await prisma.sesion.deleteMany()
-  await prisma.contenido.deleteMany()
-  await prisma.imagenObjetivo.deleteMany()
-  await prisma.campana.deleteMany()
-  await prisma.local.deleteMany()
-  await prisma.usuarioAdministrativo.deleteMany()
+async function main(database) {
+  const repository = new D1Repository(database)
+  const { locales } = await repository.health()
+  const userCount = await database.prepare('SELECT COUNT(*) AS n FROM usuarios_administrativos').first('n')
+  if (locales || userCount) {
+    console.log('La base local ya contiene datos. Se omitió la carga de ejemplos.')
+    return
+  }
+
+  async function createUser(data) {
+    const id = crypto.randomUUID()
+    const [sql, values] = repository.makeInsert('users', { ...data, id })
+    await repository.statement(sql, values).run()
+    return { id }
+  }
 
   console.log('Insertando usuarios administrativos (RBAC)...')
-  const marketing = await prisma.usuarioAdministrativo.create({
-    data: {
-      usuario: 'marketing',
-      passwordHash: hashPassword('marketing123'),
-      nombre: 'María Gutiérrez',
-      cargo: 'Dirección de Marketing',
-      rol: 'DIRECCION_MARKETING',
-    },
+  const marketing = await createUser({
+    usuario: 'marketing',
+    passwordHash: hashPassword('marketing123'),
+    nombre: 'María Gutiérrez',
+    cargo: 'Dirección de Marketing',
+    rol: 'DIRECCION_MARKETING',
   })
-  const gerencia = await prisma.usuarioAdministrativo.create({
-    data: {
-      usuario: 'gerencia',
-      passwordHash: hashPassword('gerencia123'),
-      nombre: 'Carlos Rojas',
-      cargo: 'Gerencia General',
-      rol: 'GERENCIA',
-    },
+  const gerencia = await createUser({
+    usuario: 'gerencia',
+    passwordHash: hashPassword('gerencia123'),
+    nombre: 'Carlos Rojas',
+    cargo: 'Gerencia General',
+    rol: 'GERENCIA',
   })
-  await prisma.usuarioAdministrativo.create({
-    data: {
-      usuario: 'community',
-      passwordHash: hashPassword('community123'),
-      nombre: 'Ana Beltrán',
-      cargo: 'Community Manager',
-      rol: 'COMMUNITY_MANAGER',
-    },
+  await createUser({
+    usuario: 'community',
+    passwordHash: hashPassword('community123'),
+    nombre: 'Ana Beltrán',
+    cargo: 'Community Manager',
+    rol: 'COMMUNITY_MANAGER',
   })
-  await prisma.usuarioAdministrativo.create({
-    data: {
-      usuario: 'produccion',
-      passwordHash: hashPassword('produccion123'),
-      nombre: 'Pedro Mamani',
-      cargo: 'Producción y Diseño',
-      rol: 'PRODUCCION_DISENO',
-    },
+  await createUser({
+    usuario: 'produccion',
+    passwordHash: hashPassword('produccion123'),
+    nombre: 'Pedro Mamani',
+    cargo: 'Producción y Diseño',
+    rol: 'PRODUCCION_DISENO',
   })
-  await prisma.usuarioAdministrativo.create({
-    data: {
-      usuario: 'tecnologia',
-      passwordHash: hashPassword('tecnologia123'),
-      nombre: 'Lucía Rojas',
-      cargo: 'Tecnología y Operaciones',
-      rol: 'TECNOLOGIA_OPERACIONES',
-    },
+  await createUser({
+    usuario: 'tecnologia',
+    passwordHash: hashPassword('tecnologia123'),
+    nombre: 'Lucía Rojas',
+    cargo: 'Tecnología y Operaciones',
+    rol: 'TECNOLOGIA_OPERACIONES',
   })
 
   console.log('Insertando locales comerciales...')
-  const cafeAltura = await prisma.local.create({
-    data: {
-      nombre: 'Café Altura',
-      rubro: 'Gastronomía',
-      ubicacion: 'Planta baja · Local de prueba',
-      whatsapp: '+591 4 4480000',
-      descripcion: 'Local ficticio para pruebas académicas.',
-    },
+  const cafeAltura = await repository.createStore({
+    nombre: 'Café Altura',
+    rubro: 'Gastronomía',
+    ubicacion: 'Planta baja · Local de prueba',
+    whatsapp: '+591 4 4480000',
+    descripcion: 'Local ficticio para pruebas académicas.',
   })
-  const iconic = await prisma.local.create({
-    data: {
-      nombre: 'iconicmodels',
-      rubro: 'Gastronomía',
-      ubicacion: 'piso 12',
-      whatsapp: '+591 4 4480001',
-      descripcion: 'Sin descripción adicional.',
-    },
+  const iconic = await repository.createStore({
+    nombre: 'iconicmodels',
+    rubro: 'Gastronomía',
+    ubicacion: 'piso 12',
+    whatsapp: '+591 4 4480001',
+    descripcion: 'Sin descripción adicional.',
   })
 
   console.log('Insertando campañas versionadas...')
@@ -119,53 +113,22 @@ async function main() {
     const thumbnailPath = `image-targets/${targetName}_thumbnail.png`
     const originalPath = `image-targets/${targetName}_original.png`
 
-    const campana = await prisma.campana.create({
-      data: {
-        campaignId,
-        version,
-        localId,
-        nombre,
-        estado,
-        fechaInicio: new Date(fechaInicio),
-        fechaFin: new Date(fechaFin),
-        creadoPor,
-        aprobadoPor,
-      },
-    })
-
-    const objetivo = await prisma.imagenObjetivo.create({
-      data: {
-        targetId,
-        version,
-        campanaId: campana.id,
-        nombreTecnico: targetName,
-        imagePath,
-        thumbnailPath,
-        originalPath,
-        propertiesJson,
-        contrastScore: 86,
-        qrAccessUrl: `${PUBLIC_BASE_URL}/ar/${encodeURIComponent(campaignId)}`,
-      },
-    })
-
-    await prisma.contenido.create({
-      data: {
-        campanaId: campana.id,
-        imagenObjetivoId: objetivo.id,
-        tipoContenido: content.tipoContenido,
-        mediaUrl: content.mediaUrl,
-        mediaSizeBytes: content.mediaSizeBytes,
-        mediaMimeType: content.mediaMimeType,
-        tituloPromocion: content.tituloPromocion,
-        condicionesTexto: content.condicionesTexto,
-        ctaPrimariaLabel: content.ctaPrimariaLabel || 'Ver condiciones',
-        ctaSecundariaLabel: content.ctaSecundariaLabel || 'Consultar al local',
-        ctaSecundariaUrl: content.ctaSecundariaUrl || 'https://www.paseoaranjuez.com/',
-        overlayConfig: JSON.stringify(content.overlayConfig || null),
-      },
-    })
-
-    return campana
+    await repository.createCampaign({
+      campaignId, version, localId, nombre, estado,
+      fechaInicio: new Date(fechaInicio), fechaFin: new Date(fechaFin),
+      creadoPor, aprobadoPor,
+    }, [{
+      targetId, nombreTecnico: targetName, imagePath, thumbnailPath, originalPath,
+      propertiesJson, contrastScore: 86,
+      qrAccessUrl: `${PUBLIC_BASE_URL}/ar/${encodeURIComponent(campaignId)}`,
+    }], [{
+      ...content,
+      targetId,
+      ctaPrimariaLabel: content.ctaPrimariaLabel || 'Ver condiciones',
+      ctaSecundariaLabel: content.ctaSecundariaLabel || 'Consultar al local',
+      ctaSecundariaUrl: content.ctaSecundariaUrl || 'https://www.paseoaranjuez.com/',
+      overlayConfig: JSON.stringify(content.overlayConfig || null),
+    }])
   }
 
   // Café Altura - v1 (Publicada)
@@ -263,11 +226,9 @@ async function main() {
   console.log('Seed completado correctamente.')
 }
 
-main()
-  .catch((e) => {
-    console.error(e)
-    process.exit(1)
-  })
-  .finally(async () => {
-    await prisma.$disconnect()
-  })
+const runtime = await getPlatformProxy({ persist: { path: '.wrangler/state/v3' } })
+try {
+  await main(runtime.env.DB)
+} finally {
+  await runtime.dispose()
+}

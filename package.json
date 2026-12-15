@@ -4,44 +4,34 @@
   "description": "Sistema WebAR basado en Image Tracking (8th Wall) para la promocion interactiva de los locales comerciales de Paseo Aranjuez - Proyecto de Grado UCB Cochabamba",
   "author": "Nicolette Chalup",
   "license": "MIT",
-  "prisma": {
-    "seed": "node prisma/seed.js"
-  },
   "scripts": {
-    "dev": "node scripts/dev.mjs",
-    "dev:api": "node src/server/app.js",
-    "dev:web": "vite",
-    "build": "vite build",
-    "start": "node src/server/app.js",
-    "db:generate": "prisma generate",
-    "db:migrate": "prisma migrate dev",
-    "db:deploy": "prisma migrate deploy",
-    "db:seed": "prisma db seed",
+    "dev": "npm run build && wrangler dev --port 8787 --infer-origin-from-routes=false --var LOCAL_DEVELOPMENT:true --var PRESERVE_PRODUCTION_ASSETS:false",
+    "build": "vite build && node scripts/build-assets.mjs",
+    "deploy": "wrangler deploy",
+    "db:migrate": "wrangler d1 migrations apply DB --local",
+    "db:deploy": "wrangler d1 migrations apply DB --remote",
+    "db:seed": "node scripts/seed.mjs",
     "prepare-targets": "node scripts/generate-image-targets.mjs",
-    "generate-target-cli": "OVERWRITE_FILES=true npx @8thwall/image-target-cli@1.0.0",
+    "generate-target-cli": "image-target-cli",
     "test": "node tests/istqb-validation.test.js"
   },
   "dependencies": {
-    "@8thwall/image-target-cli": "1.0.0",
-    "@prisma/client": "6.1.0",
-    "cors": "2.8.5",
-    "dotenv": "16.4.7",
-    "express": "4.22.3",
-    "multer": "2.5.0",
+    "hono": "5.0.3",
     "qrcode": "1.5.4",
     "react": "18.3.1",
     "react-dom": "18.3.1",
-    "sharp": "0.35.5",
     "three": "0.128.0"
   },
   "devDependencies": {
+    "@8thwall/image-target-cli": "1.0.0",
     "@vitejs/plugin-react": "5.2.0",
     "autoprefixer": "10.4.20",
-    "concurrently": "9.1.0",
+    "miniflare": "5.20261208.1",
     "postcss": "8.5.33",
-    "prisma": "6.1.0",
+    "sharp": "0.35.5",
     "tailwindcss": "3.4.17",
-    "vite": "7.3.8"
+    "vite": "7.3.8",
+    "wrangler": "4.173.1"
   },
   "overrides": {
     "sharp": "0.35.5"

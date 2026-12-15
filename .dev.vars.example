@@ -1,0 +1,4 @@
+# El valor de producción se configura como secreto del Worker.
+AUTH_SECRET="secreto-exclusivo-para-el-entorno-local"
+AUTH_DISABLED="false"
+CORS_ORIGINS=""
