@@ -27,8 +27,6 @@ export class MediaFile extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env)
     this.sql = ctx.storage.sql
-    this.sql.exec('CREATE TABLE IF NOT EXISTS file (id INTEGER PRIMARY KEY, size INTEGER, type TEXT, etag TEXT, modified TEXT)')
-    this.sql.exec('CREATE TABLE IF NOT EXISTS chunks (part INTEGER PRIMARY KEY, data BLOB NOT NULL)')
   }
 
   async fetch(request) {
@@ -39,6 +37,8 @@ export class MediaFile extends DurableObject {
       const digest = await crypto.subtle.digest('SHA-256', bytes)
       const etag = `"${Buffer.from(digest).toString('hex')}"`
       this.ctx.storage.transactionSync(() => {
+        this.sql.exec('CREATE TABLE IF NOT EXISTS file (id INTEGER PRIMARY KEY, size INTEGER, type TEXT, etag TEXT, modified TEXT)')
+        this.sql.exec('CREATE TABLE IF NOT EXISTS chunks (part INTEGER PRIMARY KEY, data BLOB NOT NULL)')
         this.sql.exec('DELETE FROM chunks')
         for (let offset = 0; offset < bytes.byteLength; offset += CHUNK_BYTES) {
           this.sql.exec('INSERT INTO chunks VALUES (?, ?)', offset / CHUNK_BYTES, bytes.subarray(offset, offset + CHUNK_BYTES))
@@ -46,6 +46,9 @@ export class MediaFile extends DurableObject {
         this.sql.exec('INSERT OR REPLACE INTO file VALUES (1, ?, ?, ?, ?)', bytes.byteLength, mime, etag, new Date().toUTCString())
       })
       return new Response(null, { status: 204, headers: { ETag: etag } })
+    }
+    if (!this.sql.exec("SELECT 1 FROM sqlite_schema WHERE name = 'file' AND type = 'table'").toArray().length) {
+      return new Response(null, { status: 404 })
     }
     if (request.method === 'DELETE') {
       this.ctx.storage.transactionSync(() => {
@@ -87,12 +90,20 @@ export class MediaFile extends DurableObject {
       }
     }
     let index = 0
-    const stream = request.method === 'GET' ? new ReadableStream({
-      pull(controller) {
-        if (index < slices.length) controller.enqueue(slices[index++])
-        else controller.close()
-      },
-    }) : null
+    let stream = null
+    if (request.method === 'GET') {
+      const { readable, writable } = new FixedLengthStream(end - start + 1)
+      const source = new ReadableStream({
+        pull(controller) {
+          if (index < slices.length) controller.enqueue(slices[index++])
+          else controller.close()
+        },
+      })
+      this.ctx.waitUntil(source.pipeTo(writable).catch((err) => {
+        if (err?.name !== 'AbortError') console.error(err)
+      }))
+      stream = readable
+    }
     if (requestedRange) headers.set('Content-Range', `bytes ${start}-${end}/${file.size}`)
     headers.set('Content-Length', String(end - start + 1))
     return new Response(stream, { headers, status: requestedRange ? 206 : 200, encodeBody: 'manual' })

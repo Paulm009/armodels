@@ -5,7 +5,7 @@
   "author": "Nicolette Chalup",
   "license": "MIT",
   "scripts": {
-    "dev": "npm run build && wrangler dev --port 8787 --var LOCAL_DEVELOPMENT:true --var PRESERVE_PRODUCTION_ASSETS:false",
+    "dev": "npm run build && wrangler dev --port 8787 --infer-origin-from-routes=false --var LOCAL_DEVELOPMENT:true --var PRESERVE_PRODUCTION_ASSETS:false",
     "build": "vite build && node scripts/build-assets.mjs",
     "deploy": "wrangler deploy",
     "db:migrate": "wrangler d1 migrations apply DB --local",

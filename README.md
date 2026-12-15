@@ -88,7 +88,9 @@ Usa la URL HTTPS de producción o prueba con un túnel HTTPS hacia `http://local
 
 ## Producción en Cloudflare
 
-El Worker `armodels-production` sirve [armodels.dsmerch.com](https://armodels.dsmerch.com). La configuración está en `wrangler.jsonc`. D1 conserva los datos relacionales. Workers Static Assets entrega la interfaz y los Durable Objects con SQLite almacenan los afiches y medios. Las cargas nuevas generan el QR, la miniatura, el recorte y la luminancia en el navegador, con la geometría de 8th Wall. Los archivos migrados conservan sus bytes y URLs.
+El Worker `armodels-production` sirve [armodels.dsmerch.com](https://armodels.dsmerch.com). `wrangler.jsonc` asocia el Worker a todas las rutas del subdominio. El registro DNS proxificado usa una dirección reservada para servir el sitio desde Cloudflare y una regla del subdominio redirige HTTP a HTTPS.
+
+D1 conserva los datos relacionales. Workers Static Assets entrega la interfaz y los Durable Objects con SQLite almacenan los afiches y medios. Las cargas nuevas generan el QR, la miniatura, el recorte y la luminancia en el navegador, con la geometría de 8th Wall. Los archivos migrados conservan sus bytes y URLs.
 
 GitHub Actions ejecuta las pruebas y compila cada pull request. En `main`, aplica las migraciones pendientes de D1, despliega y comprueba el endpoint de salud. Usa el secreto de repositorio `CLOUDFLARE_API_TOKEN` y el secreto `AUTH_SECRET` del Worker. Conserva el valor de `AUTH_SECRET` durante los despliegues para mantener la validez de las sesiones emitidas.
 
