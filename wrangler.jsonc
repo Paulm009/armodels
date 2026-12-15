@@ -1,0 +1,43 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "armodels-production",
+  "account_id": "0d34af7517f9ee522e2496ebf43953c4",
+  "main": "src/server/worker.mjs",
+  "compatibility_date": "2026-12-14",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "armodels.dsmerch.com/*", "zone_id": "37edd07d8d7ac4ffa0ce30b4e44438c6" }
+  ],
+  "assets": {
+    "directory": "./client/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/image-targets/*", "/media/*"]
+  },
+  "vars": {
+    "PUBLIC_BASE_URL": "https://armodels.dsmerch.com",
+    "PRESERVE_PRODUCTION_ASSETS": "true"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "armodels-production",
+      "database_id": "f807752b-ea64-4305-8fdf-2bbdce037979"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "API_RUNTIME", "class_name": "ApiRuntime" },
+      { "name": "MEDIA_FILES", "class_name": "MediaFile" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["ApiRuntime", "MediaFile"] }
+  ],
+  "ratelimits": [
+    { "name": "LOGIN_LIMIT", "namespace_id": "918671", "simple": { "limit": 12, "period": 60 } },
+    { "name": "EVENTS_LIMIT", "namespace_id": "918672", "simple": { "limit": 180, "period": 60 } }
+  ]
+}

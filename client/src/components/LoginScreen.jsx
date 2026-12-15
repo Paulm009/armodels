@@ -107,23 +107,25 @@ export default function LoginScreen({ onLogin }) {
           </button>
         </form>
 
-        <div className="rounded-xl border border-[#e6e4dc] bg-[#f8f7f3] p-3 space-y-2">
-          <p className="text-xs font-semibold text-[#18241e]">Acceso rápido por rol</p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {DEMO_USERS.map((demoUser) => (
-              <button
-                key={demoUser.usuario}
-                type="button"
-                disabled={loading}
-                onClick={() => quickLogin(demoUser)}
-                className="text-left px-3 py-2 rounded-lg border border-[#dcdad2] bg-white hover:bg-[#f0eee6] disabled:opacity-50 transition-colors"
-              >
-                <div className="text-xs font-semibold text-[#1b4332]">{demoUser.label}</div>
-                <div className="text-[11px] text-[#657069]">{demoUser.usuario} / {demoUser.password}</div>
-              </button>
-            ))}
+        {import.meta.env.VITE_SHOW_DEMO_CREDENTIALS === 'true' && (
+          <div className="rounded-xl border border-[#e6e4dc] bg-[#f8f7f3] p-3 space-y-2">
+            <p className="text-xs font-semibold text-[#18241e]">Acceso rápido por rol</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {DEMO_USERS.map((demoUser) => (
+                <button
+                  key={demoUser.usuario}
+                  type="button"
+                  disabled={loading}
+                  onClick={() => quickLogin(demoUser)}
+                  className="text-left px-3 py-2 rounded-lg border border-[#dcdad2] bg-white hover:bg-[#f0eee6] disabled:opacity-50 transition-colors"
+                >
+                  <div className="text-xs font-semibold text-[#1b4332]">{demoUser.label}</div>
+                  <div className="text-[11px] text-[#657069]">{demoUser.usuario} / {demoUser.password}</div>
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
 
         <p className="text-center text-xs text-[#657069]">
           Si eres visitante, abre el enlace o escanea el QR de la campaña.

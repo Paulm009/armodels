@@ -2,22 +2,21 @@
  * ============================================================================
  * SUITE DE VERIFICACIÓN Y VALIDACIÓN DEL SISTEMA (OE7 - Sección 2.11 ISTQB)
  * Pruebas unitarias, de integración y de reglas de reportes sobre el backend
- * real (Prisma + SQLite en una base de datos de prueba con migraciones).
+ * real (D1 local con las migraciones de producción).
  * ============================================================================
  */
 const assert = require('assert')
-const { execFileSync } = require('child_process')
+const { Miniflare } = require('miniflare')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const vm = require('vm')
 const sharp = require('sharp')
 const { PaseoAranjuezCoreService } = require('../src/server/core-service')
-const { newPrismaClient } = require('../src/server/db')
+const { D1Repository } = require('../src/server/d1')
 const { hashPassword, verifyPassword } = require('../src/server/auth')
 const { build8thWallTargetMetadata } = require('../scripts/prepare-image-targets')
 
-const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL || 'file:./test.db'
 const QR_TEST_WIDTH = 600
 const QR_TEST_HEIGHT = 800
 const QR_TEST_POSTER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="${QR_TEST_WIDTH}" height="${QR_TEST_HEIGHT}">
@@ -45,33 +44,60 @@ function boliviaDateOffset(days = 0) {
   return date.toISOString().slice(0, 10)
 }
 
-function prepareTestDatabase() {
-  // En el flujo normal aplica migraciones. Un fixture ya migrado permite
-  // ejecutar la suite sin descargar el schema engine en entornos aislados.
-  if (process.env.SKIP_TEST_MIGRATE !== 'true') {
-    execFileSync(process.execPath, [require.resolve('prisma/build/index.js'), 'migrate', 'deploy'], {
-      env: { ...process.env, DATABASE_URL: TEST_DATABASE_URL },
-      stdio: 'ignore',
-      cwd: require('path').resolve(__dirname, '..'),
-    })
+const root = path.resolve(__dirname, '..')
+
+function fileAssets(targetsDir = path.join(root, 'image-targets')) {
+  const filePath = (url) => url.startsWith('/image-targets/')
+    ? path.join(targetsDir, path.basename(url))
+    : path.join(root, 'public', url)
+  return {
+    exists: async (url) => fs.existsSync(filePath(url)),
+    readTarget: async (name) => {
+      try { return JSON.parse(fs.readFileSync(path.join(targetsDir, `${name}.json`), 'utf8')) }
+      catch { return null }
+    },
+    put: async (url, bytes) => fs.writeFileSync(filePath(url), Buffer.from(bytes)),
+    remove: async (url) => fs.rmSync(filePath(url), { force: true }),
+    registerTarget: async () => {},
   }
-  return newPrismaClient(TEST_DATABASE_URL)
 }
 
-async function resetDatabase(prisma) {
-  await prisma.evento.deleteMany()
-  await prisma.sesion.deleteMany()
-  await prisma.contenido.deleteMany()
-  await prisma.imagenObjetivo.deleteMany()
-  await prisma.campana.deleteMany()
-  await prisma.local.deleteMany()
-  await prisma.usuarioAdministrativo.deleteMany()
+async function testPosterForm(poster, campaignId, baseUrl) {
+  const { composePosterWithQr } = await import('../src/server/poster-qr.mjs')
+  const { planarCrop } = await import('../src/server/qr-layout.mjs')
+  const form = new FormData()
+  if (campaignId) form.set('campaignId', campaignId)
+  form.set('sourceMime', 'image/png')
+  form.set('sourceName', 'afiche.png')
+  form.set('sourceSize', poster.length)
+  form.set('sourceWidth', QR_TEST_WIDTH)
+  form.set('sourceHeight', QR_TEST_HEIGHT)
+  form.set('contrastScore', 85)
+  if (!campaignId) return form
+  const { buffer } = await composePosterWithQr({ buffer: poster, campaignId, baseUrl })
+  const { left, top, width, height } = planarCrop(QR_TEST_WIDTH, QR_TEST_HEIGHT)
+  const cropped = sharp(buffer).extract({ left, top, width, height })
+  for (const [part, bytes] of Object.entries({
+    original: buffer,
+    cropped: await cropped.clone().png().toBuffer(),
+    thumbnail: await cropped.clone().resize({ height: 350 }).png().toBuffer(),
+    luminance: await cropped.clone().resize({ height: 640 }).greyscale().png().toBuffer(),
+  })) {
+    form.set(part, new Blob([bytes], { type: 'image/png' }), `${part}.png`)
+  }
+  return form
 }
 
-async function runValidationSuite() {
-  const prisma = prepareTestDatabase()
-  await resetDatabase(prisma)
-  const service = new PaseoAranjuezCoreService(prisma)
+async function runValidationSuite(runtime) {
+  const database = await runtime.getD1Database('DB')
+  const migrations = path.join(root, 'migrations')
+  for (const name of fs.readdirSync(migrations).filter((file) => file.endsWith('.sql')).sort()) {
+    const sql = fs.readFileSync(path.join(migrations, name), 'utf8').replace(/^--.*$/gm, '')
+    const statements = sql.split(';').map((statement) => statement.trim()).filter(Boolean)
+    await database.batch(statements.map((statement) => database.prepare(statement)))
+  }
+  const repository = new D1Repository(database)
+  const service = new PaseoAranjuezCoreService(repository, { assets: fileAssets() })
 
   const results = []
   const recordTest = (id, name, fn) => {
@@ -493,16 +519,12 @@ async function runValidationSuite() {
     const { composePosterWithQr } = await import('../src/server/poster-qr.mjs')
     const targetsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webar-qr-'))
     try {
-      const serviceQr = new PaseoAranjuezCoreService(prisma, { targetsDir })
+      const { createTarget } = await import('../src/server/target-upload.mjs')
+      const assets = fileAssets(targetsDir)
+      const serviceQr = new PaseoAranjuezCoreService(repository, { assets, baseUrl: 'https://webar.ejemplo.test' })
       const poster = await sharp(Buffer.from(QR_TEST_POSTER_SVG)).png().toBuffer()
-      const created = await serviceQr.createImageTarget({
-        buffer: poster,
-        mimeType: 'image/png',
-        sizeBytes: poster.length,
-        originalName: 'afiche-con-qr.png',
-        campaignId: 'CMP-SERVICIO-QR',
-        baseUrl: 'https://webar.ejemplo.test',
-      })
+      const form = await testPosterForm(poster, 'CMP-SERVICIO-QR', serviceQr.baseUrl)
+      const created = await createTarget(form, serviceQr, assets)
 
       assert.strictEqual(created.qrAccessUrl, 'https://webar.ejemplo.test/ar/CMP-SERVICIO-QR')
       const originalFile = path.join(targetsDir, path.basename(created.originalPath))
@@ -556,18 +578,12 @@ async function runValidationSuite() {
   await recordTest('TC-25', 'Rechazar afiches sin identificador de campaña para evitar QR genéricos', async () => {
     const targetsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webar-qr-'))
     try {
-      const serviceQr = new PaseoAranjuezCoreService(prisma, { targetsDir })
+      const { createTarget } = await import('../src/server/target-upload.mjs')
+      const assets = fileAssets(targetsDir)
+      const serviceQr = new PaseoAranjuezCoreService(repository, { assets, baseUrl: 'https://webar.ejemplo.test' })
       const poster = await sharp(Buffer.from(QR_TEST_POSTER_SVG)).png().toBuffer()
-      await assert.rejects(
-        () =>
-          serviceQr.createImageTarget({
-            buffer: poster,
-            mimeType: 'image/png',
-            sizeBytes: poster.length,
-            originalName: 'afiche-sin-campana.png',
-          }),
-        /identificador de campaña/i
-      )
+      const form = await testPosterForm(poster)
+      await assert.rejects(() => createTarget(form, serviceQr, assets), /identificador de campaña/i)
     } finally {
       fs.rmSync(targetsDir, { recursive: true, force: true })
     }
@@ -669,32 +685,13 @@ async function runValidationSuite() {
   })
 
   await recordTest('TC-32', 'Impedir el arranque de producción sin seguridad y URL HTTPS configuradas', async () => {
-    const previous = {
-      NODE_ENV: process.env.NODE_ENV,
-      AUTH_DISABLED: process.env.AUTH_DISABLED,
-      AUTH_SECRET: process.env.AUTH_SECRET,
-      JWT_SECRET: process.env.JWT_SECRET,
-      PUBLIC_BASE_URL: process.env.PUBLIC_BASE_URL,
-      CORS_ORIGINS: process.env.CORS_ORIGINS,
-    }
-    try {
-      const { createServer } = require('../src/server/app')
-      process.env.NODE_ENV = 'production'
-      process.env.AUTH_DISABLED = 'true'
-      assert.throws(() => createServer({}), /AUTH_DISABLED/i)
-      process.env.AUTH_DISABLED = 'false'
-      process.env.AUTH_SECRET = 'x'.repeat(40)
-      process.env.PUBLIC_BASE_URL = 'http://webar.example'
-      assert.throws(() => createServer({}), /HTTPS/i)
-      process.env.PUBLIC_BASE_URL = 'https://webar.example'
-      process.env.CORS_ORIGINS = 'http://portal.example'
-      assert.throws(() => createServer({}), /CORS.*HTTPS/i)
-    } finally {
-      for (const [key, value] of Object.entries(previous)) {
-        if (value === undefined) delete process.env[key]
-        else process.env[key] = value
-      }
-    }
+    const { securityConfig } = await import('../src/server/security.mjs')
+    const valid = { AUTH_SECRET: 'x'.repeat(40), PUBLIC_BASE_URL: 'https://webar.example' }
+    const origin = valid.PUBLIC_BASE_URL
+    assert.throws(() => securityConfig({ ...valid, AUTH_DISABLED: 'true' }, origin), /AUTH_DISABLED/i)
+    assert.throws(() => securityConfig({ ...valid, AUTH_SECRET: '' }, origin), /AUTH_SECRET/i)
+    assert.throws(() => securityConfig({ ...valid, PUBLIC_BASE_URL: 'http://webar.example' }, origin), /HTTPS/i)
+    assert.throws(() => securityConfig({ ...valid, CORS_ORIGINS: 'http://portal.example' }, origin), /CORS.*HTTPS/i)
   })
 
   await recordTest('TC-33', 'Bloquear Android anterior a la versión 10 según el alcance del proyecto', () => {
@@ -723,11 +720,26 @@ async function runValidationSuite() {
     assert.ok(!supported.blockers.some((blocker) => blocker.code === 'ANDROID_TOO_OLD'))
   })
 
-  await prisma.$disconnect()
   console.log(`\nResumen ISTQB: ${results.filter((r) => r.status === 'PASSED').length}/${results.length} pruebas superadas.`)
 }
 
-runValidationSuite().catch((err) => {
-  console.error(err)
-  process.exit(1)
+const runtime = new Miniflare({
+  workers: [{
+    config: {
+      name: 'armodels-tests',
+      compatibilityDate: '2026-12-14',
+      env: { DB: { type: 'd1', id: 'istqb-tests' } },
+      manifest: {
+        mainModule: 'worker.mjs',
+        modules: {
+          'worker.mjs': { type: 'esm', contents: 'export default { fetch() { return new Response(null, { status: 204 }) } }' },
+        },
+      },
+    },
+  }],
 })
+
+runValidationSuite(runtime).catch((error) => {
+  console.error(error)
+  process.exitCode = 1
+}).finally(() => runtime.dispose())
