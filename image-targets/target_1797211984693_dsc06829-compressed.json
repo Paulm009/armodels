@@ -1,0 +1,24 @@
+{
+  "imagePath": "image-targets/target_1797211984693_dsc06829-compressed_luminance.png",
+  "metadata": null,
+  "name": "target_1797211984693_dsc06829-compressed",
+  "type": "PLANAR",
+  "properties": {
+    "left": 0,
+    "top": 214,
+    "width": 2560,
+    "height": 3413,
+    "isRotated": false,
+    "originalWidth": 2560,
+    "originalHeight": 3840
+  },
+  "resources": {
+    "originalImage": "target_1797211984693_dsc06829-compressed_original.png",
+    "croppedImage": "target_1797211984693_dsc06829-compressed_cropped.png",
+    "thumbnailImage": "target_1797211984693_dsc06829-compressed_thumbnail.png",
+    "luminanceImage": "target_1797211984693_dsc06829-compressed_luminance.png"
+  },
+  "created": 1797211986713,
+  "updated": 1797211986713,
+  "qrAccessUrl": "http://localhost:3000/ar/modelos"
+}

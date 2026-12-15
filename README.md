@@ -57,19 +57,23 @@ Si esos puertos ya están ocupados por otro proceso, `npm run dev` elige automá
 | `tecnologia` | `tecnologia123` | Tecnología y Operaciones |
 | `community` | `community123` | Community Manager |
 
-Cambia estas contraseñas y `AUTH_SECRET` antes de cualquier uso real. Para una demostración sin login, define `AUTH_DISABLED=true` en el servidor (usa el rol Dirección de Marketing).
+Cambia estas contraseñas y `AUTH_SECRET` antes de cualquier uso real. Para una demostración sin login, define `AUTH_DISABLED=true` en el servidor (usa el rol Gerencia, con acceso a todas las funcionalidades).
 
 ### Funcionalidades por rol
 
 | Rol | Funcionalidades principales |
 |---|---|
 | Dirección de Marketing | Crear y editar campañas y locales; editar contenido y textos de las campañas; ver campañas, reportes y afiches. |
-| Gerencia | Aprobar/publicar y archivar campañas; ver campañas, versiones y reportes. |
+| Gerencia | Acceso completo: crear y editar campañas, locales y contenidos; generar afiches e image targets, subir medios, ver todas las versiones, reportes y estado del sistema; aprobar, publicar y archivar. |
 | Producción y Diseño | Generar image targets y subir medios AR; ver campañas, afiches y reportes. |
 | Community Manager | Solo lectura de campañas, locales y reportes; probar la experiencia AR. |
-| Tecnología y Operaciones | Ver reportes, todas las versiones y el estado del sistema; probar la experiencia AR. |
+| Tecnología y Operaciones | Programar tarjetas NFC; ver reportes, todas las versiones y el estado del sistema; probar la experiencia AR. |
 
-Los botones y formularios se ocultan según el rol, pero la autoridad real se verifica en cada endpoint del servidor. Todas las campañas nuevas deben tener `fecha_inicio` igual o posterior a hoy; el servidor y el cliente muestran avisos explícitos para fechas pasadas, fin anterior al inicio, campos obligatorios, URLs CTA, WhatsApp y archivos inválidos.
+Los botones y formularios se ocultan según el rol, pero la autoridad real se verifica en cada endpoint del servidor. Todas las campañas nuevas deben tener `fecha_inicio` igual o posterior a hoy en la zona horaria de Cochabamba (`America/La_Paz`). La fecha final se considera vigente durante todo ese día. El servidor y el cliente muestran avisos explícitos para fechas pasadas, fin anterior al inicio, campos obligatorios, URLs CTA, WhatsApp y archivos inválidos. Una campaña puede asociar varios afiches; el portal permite asignar un contenido distinto a cada afiche o compartir el mismo contenido.
+
+### Programar una tarjeta NFC
+
+Tecnología y Operaciones o Gerencia pueden abrir **Programar tarjeta NFC**, elegir la campaña y grabar su enlace `/ar/{campaignId}` en una etiqueta NFC NDEF regrabable. La escritura se realiza desde Chrome en Android con NFC activado y requiere HTTPS público; en el lector del visitante, basta acercar un teléfono compatible para abrir la experiencia AR. Una campaña en preparación puede programarse, pero solo abrirá la experiencia cuando esté publicada y vigente.
 
 ### Probar desde el celular
 
@@ -84,6 +88,7 @@ No uses `http://<IP-LAN>:5173` para la experiencia AR: el navegador bloqueará l
 
 - Cada campaña tiene una URL pública: `/ar/<campaignId>` (también se acepta `/?campaign=<campaignId>`).
 - El QR se genera en `GET /api/v1/public/campaigns/<campaignId>/qr?size=512` y se puede descargar desde el modal del afiche.
+- Los reportes aceptan fechas inicial y final inclusivas (`from` y `to`) en la zona horaria de Cochabamba; la pantalla también permite filtrar y exportar ese período.
 - Configura `PUBLIC_BASE_URL` con la URL HTTPS pública para que los QR impresos apunten al dominio correcto.
 
 ## Producción
@@ -104,6 +109,8 @@ AUTH_SECRET="un-secreto-largo-y-aleatorio"
 CORS_ORIGINS="https://tu-dominio.example"
 ```
 
+En producción, `AUTH_SECRET` debe tener al menos 32 caracteres y `AUTH_DISABLED` debe permanecer en `false`; el servidor se negará a arrancar si no se cumplen esas condiciones. Si `CORS_ORIGINS` queda vacío, las solicitudes de mismo origen siguen funcionando y no se habilita acceso CORS desde otros sitios.
+
 Express sirve la API, los estáticos y la SPA. Para HTTPS se recomienda un proxy inverso (Caddy, Nginx o un túnel) delante del puerto 3000.
 
 ## 8th Wall
@@ -121,7 +128,7 @@ npm test
 npm run build
 ```
 
-La suite `tests/istqb-validation.test.js` usa una base SQLite de prueba con migraciones y sus 21 casos cubren reglas de publicación, RBAC, validación de formularios y fechas, validación de archivos, deduplicación, intervalos de seguimiento, versionado y campañas vencidas.
+La suite `tests/istqb-validation.test.js` usa una base SQLite de prueba con migraciones y sus 33 casos cubren reglas de publicación, RBAC, fechas inclusivas de Bolivia, asociación de QR, varios afiches y contenidos, validación de archivos, deduplicación, intervalos de seguimiento, versionado, compatibilidad con Android 10+, configuración HTTPS y reportes por período.
 
 ## Limitaciones documentadas
 

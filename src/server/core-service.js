@@ -46,7 +46,7 @@ const ALLOWED_MIME_SIGNATURES = {
   'video/mp4': { offset: 4, bytes: [0x66, 0x74, 0x79, 0x70] }, // 'ftyp'
 }
 
-const CAMPAIGN_STATES = ['EN_PREPARACION', 'PUBLICADA', 'ARCHIVADA', 'VENCIDA']
+const CAMPAIGN_STATES = ['EN_PREPARACION', 'PUBLICADA', 'ARCHIVADA']
 const TARGETS_DIR = path.resolve(__dirname, '..', '..', 'image-targets')
 const MEDIA_DIR = path.resolve(__dirname, '..', '..', 'public', 'media')
 
@@ -63,6 +63,31 @@ function toISODate(date) {
   if (!date) return null
   const d = parseDate(date)
   return d ? d.toISOString().slice(0, 10) : null
+}
+
+function localDateInBolivia(value = new Date()) {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value
+  const date = parseDate(value)
+  if (!date) return null
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/La_Paz',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date)
+  const values = Object.fromEntries(parts.map(({ type, value: part }) => [type, part]))
+  return `${values.year}-${values.month}-${values.day}`
+}
+
+function utcBoundsForBoliviaDates(from, to) {
+  const bounds = {}
+  if (from) bounds.gte = new Date(`${from}T04:00:00.000Z`)
+  if (to) {
+    const nextDay = new Date(`${to}T12:00:00.000Z`)
+    nextDay.setUTCDate(nextDay.getUTCDate() + 1)
+    bounds.lt = new Date(`${nextDay.toISOString().slice(0, 10)}T04:00:00.000Z`)
+  }
+  return bounds
 }
 
 const ROOT = path.resolve(__dirname, '..', '..')
@@ -155,6 +180,21 @@ async function computeContrastScore(filePath) {
 function publicCampaignUrl(campaignId) {
   const base = String(process.env.PUBLIC_BASE_URL || process.env.VITE_PUBLIC_URL || '').replace(/\/+$/, '')
   return `${base}/ar/${encodeURIComponent(campaignId)}`
+}
+
+function assertQrMatchesCampaign(target, campaignId) {
+  const qrUrl = target.qr_access_url || target.qrAccessUrl
+  if (!qrUrl) return
+  let pathname
+  try {
+    pathname = new URL(String(qrUrl), 'https://local.invalid').pathname.replace(/\/$/, '')
+  } catch {
+    throw new Error('La URL del código QR del afiche no es válida.')
+  }
+  const expected = `/ar/${encodeURIComponent(campaignId)}`
+  if (pathname !== expected) {
+    throw new Error('El código QR del afiche debe abrir la misma campaña que el objetivo de seguimiento.')
+  }
 }
 
 class PaseoAranjuezCoreService {
@@ -286,8 +326,10 @@ class PaseoAranjuezCoreService {
       estado = 'EN_PREPARACION',
       fecha_inicio,
       fecha_fin,
-      target,
-      content,
+      target: singleTarget,
+      targets: targetList,
+      content: singleContent,
+      contents: contentList,
     } = valid
 
     if (estado === 'EN_PREPARACION' && !can(userRole, 'updateCampaignContent')) {
@@ -310,76 +352,94 @@ class PaseoAranjuezCoreService {
 
     const inicio = parseDate(fecha_inicio)
     const fin = parseDate(fecha_fin)
+    const targets = Array.isArray(targetList) ? targetList : singleTarget ? [singleTarget] : []
+    const contents = Array.isArray(contentList) ? contentList : singleContent ? [singleContent] : []
 
-    const referenceDate = referenceDateStr ? parseDate(referenceDateStr) : new Date()
+    const referenceDate = localDateInBolivia(referenceDateStr || new Date())
     if (estado === 'PUBLICADA') {
-      if (fin < referenceDate) {
+      if (fecha_fin < referenceDate) {
         throw new Error('No se puede publicar una campaña cuya fecha de vigencia ya ha vencido (Sección 2.11.1).')
       }
-      if (!target || !target.target_id || !target.image_path && !target.imagePath) {
+      if (!targets.length || targets.some((target) => !target.target_id || !target.image_path && !target.imagePath)) {
         throw new Error('Transacción rechazada (Sección 2.6.5): No se puede publicar una campaña sin su Imagen Objetivo.')
       }
-      if (!content || !content.media_url && !content.mediaUrl || !content.condiciones_texto && !content.condicionesTexto) {
+      if (!contents.length || contents.some((content) => !content.media_url && !content.mediaUrl || !content.condiciones_texto && !content.condicionesTexto)) {
         throw new Error('Transacción rechazada (Sección 2.6.5): No se puede publicar una campaña sin su contenido y condiciones accesibles.')
+      }
+      if (contents.length !== 1 && contents.length !== targets.length) {
+        throw new Error('Asocia un contenido a cada afiche o utiliza un único contenido compartido por la campaña.')
       }
     }
 
     const count = await this.prisma.campana.count({ where: { campaignId: campaign_id } })
     const nextVersion = count + 1
 
-    const t = target || {}
-    const c = content || {}
-    const targetName = t.nombre_tecnico || t.name || `${campaign_id}-target`
+    const normalizedTargets = targets.length ? targets : [{}]
+    const normalizedContents = contents.length ? contents : [{}]
 
     if (estado === 'PUBLICADA') {
-      assertTargetAssets({ ...t, nombre_tecnico: targetName })
-      assertMediaAsset(c.media_url || c.mediaUrl)
+      for (const target of normalizedTargets) {
+        assertTargetAssets(target)
+        assertQrMatchesCampaign(target, campaign_id)
+      }
+      for (const content of normalizedContents) assertMediaAsset(content.media_url || content.mediaUrl)
     }
 
-    const campana = await this.prisma.campana.create({
-      data: {
-        campaignId: campaign_id,
-        version: nextVersion,
-        localId: local_id,
-        nombre,
-        estado,
-        fechaInicio: inicio,
-        fechaFin: fin,
-        creadoPor: campaignInput.creado_por || null,
-        aprobadoPor: campaignInput.aprobado_por || null,
-      },
-    })
+    await this.prisma.$transaction(async (tx) => {
+      const campana = await tx.campana.create({
+        data: {
+          campaignId: campaign_id,
+          version: nextVersion,
+          localId: local_id,
+          nombre,
+          estado,
+          fechaInicio: inicio,
+          fechaFin: fin,
+          creadoPor: campaignInput.creado_por || null,
+          aprobadoPor: campaignInput.aprobado_por || null,
+        },
+      })
 
-    const objetivo = await this.prisma.imagenObjetivo.create({
-      data: {
-        targetId: t.target_id || `${campaign_id}-target`,
-        version: nextVersion,
-        campanaId: campana.id,
-        nombreTecnico: targetName,
-        imagePath: normalizeTargetAsset(t.image_path || t.imagePath, `${targetName}_luminance.png`),
-        thumbnailPath: normalizeTargetAsset(t.thumbnail_path || t.thumbnailPath, `${targetName}_thumbnail.png`),
-        originalPath: normalizeTargetAsset(t.original_path || t.originalPath, `${targetName}_original.png`),
-        propertiesJson: JSON.stringify(t.properties || {}),
-        contrastScore: t.contrast_score ?? t.contrastScore ?? 80,
-        qrAccessUrl: t.qr_access_url || t.qrAccessUrl || publicCampaignUrl(campaign_id),
-      },
-    })
+      const createdTargets = []
+      for (const t of normalizedTargets) {
+        const targetName = t.nombre_tecnico || t.name || `${campaign_id}-target-${createdTargets.length + 1}`
+        const objetivo = await tx.imagenObjetivo.create({
+          data: {
+            targetId: t.target_id || `${campaign_id}-target-${createdTargets.length + 1}`,
+            version: nextVersion,
+            campanaId: campana.id,
+            nombreTecnico: targetName,
+            imagePath: normalizeTargetAsset(t.image_path || t.imagePath, `${targetName}_luminance.png`),
+            thumbnailPath: normalizeTargetAsset(t.thumbnail_path || t.thumbnailPath, `${targetName}_thumbnail.png`),
+            originalPath: normalizeTargetAsset(t.original_path || t.originalPath, `${targetName}_original.png`),
+            propertiesJson: JSON.stringify(t.properties || {}),
+            contrastScore: t.contrast_score ?? t.contrastScore ?? 80,
+            qrAccessUrl: t.qr_access_url || t.qrAccessUrl || publicCampaignUrl(campaign_id),
+          },
+        })
+        createdTargets.push(objetivo)
+      }
 
-    await this.prisma.contenido.create({
-      data: {
-        campanaId: campana.id,
-        imagenObjetivoId: objetivo.id,
-        tipoContenido: c.tipo_contenido || c.tipoContenido || 'PANEL_INFORMATIVO',
-        mediaUrl: c.media_url || c.mediaUrl || '',
-        mediaSizeBytes: c.media_size_bytes ?? c.mediaSizeBytes ?? 1024,
-        mediaMimeType: c.media_mime_type || c.mediaMimeType || 'image/png',
-        tituloPromocion: c.titulo_promocion || c.tituloPromocion || nombre,
-        condicionesTexto: c.condiciones_texto || c.condicionesTexto || '',
-        ctaPrimariaLabel: c.cta_primaria_label || c.ctaPrimariaLabel || 'Ver condiciones',
-        ctaSecundariaLabel: c.cta_secundaria_label || c.ctaSecundariaLabel || 'Consultar al local',
-        ctaSecundariaUrl: c.cta_secundaria_url || c.ctaSecundariaUrl || '',
-        overlayConfig: c.overlay_config ? JSON.stringify(c.overlay_config) : null,
-      },
+      for (let index = 0; index < createdTargets.length; index += 1) {
+        const objetivo = createdTargets[index]
+        const c = normalizedContents.length === 1 ? normalizedContents[0] : normalizedContents[index] || {}
+        await tx.contenido.create({
+          data: {
+            campanaId: campana.id,
+            imagenObjetivoId: objetivo.id,
+            tipoContenido: c.tipo_contenido || c.tipoContenido || 'PANEL_INFORMATIVO',
+            mediaUrl: c.media_url || c.mediaUrl || '',
+            mediaSizeBytes: c.media_size_bytes ?? c.mediaSizeBytes ?? 1024,
+            mediaMimeType: c.media_mime_type || c.mediaMimeType || 'image/png',
+            tituloPromocion: c.titulo_promocion || c.tituloPromocion || nombre,
+            condicionesTexto: c.condiciones_texto || c.condicionesTexto || '',
+            ctaPrimariaLabel: c.cta_primaria_label || c.ctaPrimariaLabel || 'Ver condiciones',
+            ctaSecundariaLabel: c.cta_secundaria_label || c.ctaSecundariaLabel || 'Consultar al local',
+            ctaSecundariaUrl: c.cta_secundaria_url || c.ctaSecundariaUrl || '',
+            overlayConfig: c.overlay_config ? JSON.stringify(c.overlay_config) : null,
+          },
+        })
+      }
     })
 
     return this.getCampaignById(campaign_id, nextVersion)
@@ -587,7 +647,9 @@ class PaseoAranjuezCoreService {
     const fechaInicio = parseDate(latest.fecha_inicio)
     const fechaFin = parseDate(latest.fecha_fin)
 
-    if (latest.estado === 'VENCIDA' || (fechaFin && fechaFin < referenceDate)) {
+    const activeDate = cleanDate || localDateInBolivia(new Date())
+    const endDate = toISODate(fechaFin)
+    if (latest.estado === 'VENCIDA' || (endDate && endDate < activeDate)) {
       return {
         found: true,
         status: 'EXPIRED',
@@ -605,7 +667,7 @@ class PaseoAranjuezCoreService {
         message: 'La campaña aún no se encuentra publicada.',
       }
     }
-    if (fechaInicio && fechaInicio > referenceDate) {
+    if (fechaInicio && toISODate(fechaInicio) > activeDate) {
       return {
         found: true,
         status: 'NOT_STARTED',
@@ -779,15 +841,16 @@ class PaseoAranjuezCoreService {
    * Calcula los 7 indicadores operativos (Tabla 2.7), informando denominador y
    * devolviendo 'No calculable (N/C)' cuando el denominador es 0.
    */
-  async computeCampaignMetrics(campaignId, campaignVersion = null) {
+  async computeCampaignMetrics(campaignId, campaignVersion = null, { from = null, to = null } = {}) {
     const where = { campaignId }
     if (campaignVersion !== null) where.campaignVersion = campaignVersion
+    if (from || to) where.clientTime = utcBoundsForBoliviaDates(from, to)
     const eventos = await this.prisma.evento.findMany({ where, orderBy: { clientTime: 'asc' } })
     const events = eventos.map(serializeEvent)
     return computeMetricsFromEvents(campaignId, campaignVersion, events)
   }
 
-  async listReports({ latestOnly = true } = {}) {
+  async listReports({ latestOnly = true, from = null, to = null } = {}) {
     const campanas = await this.prisma.campana.findMany({
       orderBy: [{ campaignId: 'asc' }, { version: 'desc' }],
       include: { local: true },
@@ -803,7 +866,7 @@ class PaseoAranjuezCoreService {
 
     const reports = []
     for (const c of selected) {
-      const metrics = await this.computeCampaignMetrics(c.campaignId, c.version)
+      const metrics = await this.computeCampaignMetrics(c.campaignId, c.version, { from, to })
       reports.push({
         campaignId: c.campaignId,
         title: c.nombre,
@@ -846,7 +909,7 @@ class PaseoAranjuezCoreService {
     }
 
     if (estado === 'PUBLICADA') {
-      if (latest.fechaFin < new Date()) {
+      if (toISODate(latest.fechaFin) < localDateInBolivia(new Date())) {
         throw new Error('No se puede publicar una campaña cuya fecha de vigencia ya ha vencido (Sección 2.11.1).')
       }
       if (!latest.imagenes.length) {
@@ -855,12 +918,14 @@ class PaseoAranjuezCoreService {
       if (!latest.contenidos.length) {
         throw new Error('No se puede publicar una campaña sin contenido.')
       }
-      const target = latest.imagenes[0]
-      assertTargetAssets({
-        nombre_tecnico: target.nombreTecnico,
-        image_path: target.imagePath,
-      })
-      assertMediaAsset(latest.contenidos[0].mediaUrl)
+      for (const target of latest.imagenes) {
+        assertTargetAssets({ nombre_tecnico: target.nombreTecnico, image_path: target.imagePath })
+        assertQrMatchesCampaign({ qr_access_url: target.qrAccessUrl }, campaignId)
+        if (!latest.contenidos.some((item) => item.imagenObjetivoId === target.id)) {
+          throw new Error(`El afiche '${target.nombreTecnico}' no tiene contenido asociado.`)
+        }
+      }
+      for (const item of latest.contenidos) assertMediaAsset(item.mediaUrl)
     }
 
     await this.prisma.campana.update({ where: { id: latest.id }, data: { estado } })
@@ -874,33 +939,74 @@ class PaseoAranjuezCoreService {
     const latest = await this.prisma.campana.findFirst({
       where: { campaignId },
       orderBy: { version: 'desc' },
-      include: { contenidos: true },
+      include: { imagenes: true, contenidos: true },
     })
     if (!latest) {
       const err = new Error(`La campaña '${campaignId}' no existe.`)
       err.statusCode = 404
       throw err
     }
-    const current = latest.contenidos[0]
-    if (!current) {
+    if (!latest.contenidos.length) {
       throw new Error('La campaña no tiene un contenido registrado que actualizar.')
     }
-    const mediaUrl = cleanContent.media_url || current.mediaUrl
-    assertMediaAsset(mediaUrl)
-    await this.prisma.contenido.update({
-      where: { id: current.id },
-      data: {
-        mediaUrl,
-        mediaMimeType: cleanContent.media_mime_type || current.mediaMimeType,
-        mediaSizeBytes: cleanContent.media_size_bytes || current.mediaSizeBytes,
-        tituloPromocion: cleanContent.titulo_promocion || current.tituloPromocion,
-        condicionesTexto: cleanContent.condiciones_texto || current.condicionesTexto,
-        ctaPrimariaLabel: cleanContent.cta_primaria_label || current.ctaPrimariaLabel,
-        ctaSecundariaLabel: cleanContent.cta_secundaria_label || current.ctaSecundariaLabel,
-        ctaSecundariaUrl: cleanContent.cta_secundaria_url || current.ctaSecundariaUrl,
-      },
+    const nextVersion = latest.version + 1
+    const nextCampaign = await this.prisma.$transaction(async (tx) => {
+      const createdCampaign = await tx.campana.create({
+        data: {
+          campaignId: latest.campaignId,
+          version: nextVersion,
+          localId: latest.localId,
+          nombre: latest.nombre,
+          estado: latest.estado,
+          fechaInicio: latest.fechaInicio,
+          fechaFin: latest.fechaFin,
+          creadoPor: latest.creadoPor,
+          aprobadoPor: latest.aprobadoPor,
+        },
+      })
+
+      const targetIds = new Map()
+      for (const target of latest.imagenes) {
+        const clone = await tx.imagenObjetivo.create({
+          data: {
+            targetId: target.targetId,
+            version: nextVersion,
+            campanaId: createdCampaign.id,
+            nombreTecnico: target.nombreTecnico,
+            imagePath: target.imagePath,
+            thumbnailPath: target.thumbnailPath,
+            originalPath: target.originalPath,
+            propertiesJson: target.propertiesJson,
+            contrastScore: target.contrastScore,
+            qrAccessUrl: target.qrAccessUrl,
+          },
+        })
+        targetIds.set(target.id, clone.id)
+      }
+
+      for (const current of latest.contenidos) {
+        const mediaUrl = cleanContent.media_url || current.mediaUrl
+        assertMediaAsset(mediaUrl)
+        await tx.contenido.create({
+          data: {
+            campanaId: createdCampaign.id,
+            imagenObjetivoId: targetIds.get(current.imagenObjetivoId),
+            tipoContenido: current.tipoContenido,
+            mediaUrl,
+            mediaSizeBytes: cleanContent.media_size_bytes || current.mediaSizeBytes,
+            mediaMimeType: cleanContent.media_mime_type || current.mediaMimeType,
+            tituloPromocion: cleanContent.titulo_promocion || current.tituloPromocion,
+            condicionesTexto: cleanContent.condiciones_texto || current.condicionesTexto,
+            ctaPrimariaLabel: cleanContent.cta_primaria_label || current.ctaPrimariaLabel,
+            ctaSecundariaLabel: cleanContent.cta_secundaria_label || current.ctaSecundariaLabel,
+            ctaSecundariaUrl: cleanContent.cta_secundaria_url || current.ctaSecundariaUrl,
+            overlayConfig: current.overlayConfig,
+          },
+        })
+      }
+      return createdCampaign
     })
-    return this.getCampaignById(campaignId, latest.version)
+    return this.getCampaignById(campaignId, nextCampaign.version)
   }
 
   /** Diagnóstico operativo disponible solo para Tecnología y Operaciones. */

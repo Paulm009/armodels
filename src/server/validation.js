@@ -10,7 +10,7 @@ const RUBROS = new Set([
   'Servicios / Oficinas',
 ])
 
-const CAMPAIGN_STATES = new Set(['EN_PREPARACION', 'PUBLICADA', 'ARCHIVADA', 'VENCIDA'])
+const CAMPAIGN_STATES = new Set(['EN_PREPARACION', 'PUBLICADA', 'ARCHIVADA'])
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 const CAMPAIGN_ID = /^[A-Za-z0-9_-]{3,64}$/
 
@@ -46,7 +46,14 @@ function isoDate(value, field) {
 }
 
 function todayISO() {
-  return new Date().toISOString().slice(0, 10)
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/La_Paz',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date())
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]))
+  return `${values.year}-${values.month}-${values.day}`
 }
 
 function httpUrl(value, field) {
@@ -132,11 +139,17 @@ function validateCampaignInput(input, { enforceFutureStart = true, referenceDate
     fail('No se puede publicar una campaña cuya fecha de vigencia ya ha vencido.')
   }
 
-  const target = input.target || {}
-  if (!isBlank(target.target_id)) text(target.target_id, 'El identificador del objetivo', { max: 64 })
-  if (!isBlank(target.nombre_tecnico)) text(target.nombre_tecnico, 'El nombre técnico del objetivo', { max: 120 })
+  const targets = Array.isArray(input.targets) ? input.targets : input.target ? [input.target] : []
+  for (const target of targets) {
+    if (!isBlank(target.target_id)) text(target.target_id, 'El identificador del objetivo', { max: 64 })
+    if (!isBlank(target.nombre_tecnico)) text(target.nombre_tecnico, 'El nombre técnico del objetivo', { max: 120 })
+  }
 
-  const content = input.content || {}
+  const contents = Array.isArray(input.contents) ? input.contents : input.content ? [input.content] : []
+  if (contents.length > 1 && targets.length > 0 && contents.length !== targets.length) {
+    fail('Asocia un contenido a cada afiche o utiliza un único contenido compartido por la campaña.')
+  }
+  const content = contents[0] || {}
   if (!isBlank(content.titulo_promocion)) text(content.titulo_promocion, 'El título de la promoción', { max: 120 })
   if (!isBlank(content.condiciones_texto)) text(content.condiciones_texto, 'Las condiciones', { max: 1000 })
 
@@ -164,6 +177,16 @@ function validateCampaignInput(input, { enforceFutureStart = true, referenceDate
   const cta = content.cta_secundaria_url ?? content.ctaSecundariaUrl
   if (cta !== undefined && isBlank(cta)) fail('La URL del CTA secundario es obligatoria.')
 
+  for (const additionalContent of contents.slice(1)) {
+    validateCampaignInput({
+      ...input,
+      target: undefined,
+      targets: [],
+      content: additionalContent,
+      contents: undefined,
+    }, { enforceFutureStart: false })
+  }
+
   return {
     campaign_id,
     local_id,
@@ -172,7 +195,9 @@ function validateCampaignInput(input, { enforceFutureStart = true, referenceDate
     fecha_inicio,
     fecha_fin,
     target: input.target,
+    targets: input.targets,
     content: input.content,
+    contents: input.contents,
     cta_secundaria_url: optionalHttpUrl(cta, 'La URL del CTA secundario'),
   }
 }

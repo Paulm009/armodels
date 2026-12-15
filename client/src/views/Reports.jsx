@@ -7,6 +7,9 @@ export default function Reports({ reports, capabilities = [], onRefresh }) {
   const [rows, setRows] = useState(reports || [])
   const [includeAll, setIncludeAll] = useState(false)
   const [campaignFilter, setCampaignFilter] = useState('ALL')
+  const [fromDate, setFromDate] = useState('')
+  const [toDate, setToDate] = useState('')
+  const [appliedPeriod, setAppliedPeriod] = useState({ from: '', to: '' })
   const [selectedKey, setSelectedKey] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
@@ -33,8 +36,26 @@ export default function Reports({ reports, capabilities = [], onRefresh }) {
     setLoading(true)
     setError(null)
     try {
-      const data = await api.listReports(next)
+      const data = await api.listReports(next, appliedPeriod)
       setRows(data)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const applyPeriod = async (period = { from: fromDate, to: toDate }) => {
+    if (period.from && period.to && period.from > period.to) {
+      setError('La fecha inicial no puede ser posterior a la fecha final.')
+      return
+    }
+    setAppliedPeriod(period)
+    setLoading(true)
+    setError(null)
+    try {
+      setRows(await api.listReports(includeAll, period))
+      setSelectedKey(null)
     } catch (err) {
       setError(err.message)
     } finally {
@@ -86,7 +107,7 @@ export default function Reports({ reports, capabilities = [], onRefresh }) {
           <p className="text-sm text-[#657069]">Indicadores operativos por campaña y versión (Tabla 2.7)</p>
         </div>
         <div className="flex flex-wrap gap-3">
-          <button onClick={onRefresh} className="px-4 py-2.5 rounded-xl bg-white border border-[#dcdad2] text-sm font-semibold hover:bg-[#f4f3ee]">
+          <button onClick={() => applyPeriod(appliedPeriod)} className="px-4 py-2.5 rounded-xl bg-white border border-[#dcdad2] text-sm font-semibold hover:bg-[#f4f3ee]">
             Actualizar
           </button>
           {mayViewAllVersions && (
@@ -103,6 +124,20 @@ export default function Reports({ reports, capabilities = [], onRefresh }) {
       {error && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">{error}</div>}
 
       <div className="flex flex-wrap gap-3">
+        <label className="flex items-center gap-2 text-xs text-[#657069]">
+          Desde
+          <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="px-3 py-2 rounded-xl border border-[#dcdad2] bg-white text-sm text-[#18241e]" />
+        </label>
+        <label className="flex items-center gap-2 text-xs text-[#657069]">
+          Hasta
+          <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="px-3 py-2 rounded-xl border border-[#dcdad2] bg-white text-sm text-[#18241e]" />
+        </label>
+        <button onClick={() => applyPeriod()} className="px-4 py-2.5 rounded-xl bg-white border border-[#dcdad2] text-sm font-semibold hover:bg-[#f4f3ee]">
+          Aplicar período
+        </button>
+        <button onClick={() => { setFromDate(''); setToDate(''); applyPeriod({ from: '', to: '' }) }} className="px-4 py-2.5 rounded-xl bg-white border border-[#dcdad2] text-sm font-semibold hover:bg-[#f4f3ee]">
+          Quitar período
+        </button>
         <select
           value={campaignFilter}
           onChange={(e) => setCampaignFilter(e.target.value)}
@@ -117,7 +152,7 @@ export default function Reports({ reports, capabilities = [], onRefresh }) {
           ))}
         </select>
         <div className="px-4 py-2.5 rounded-xl bg-[#f4f3ee] text-xs text-[#657069]">
-          {loading ? 'Cargando…' : `${filtered.length} fila(s)`}
+          {loading ? 'Cargando…' : `${filtered.length} fila(s)${appliedPeriod.from || appliedPeriod.to ? ` · ${appliedPeriod.from || 'inicio'} – ${appliedPeriod.to || 'hoy'}` : ''}`}
         </div>
       </div>
 

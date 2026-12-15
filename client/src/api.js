@@ -106,6 +106,7 @@ export const api = {
   createCampaign: (data) => request('/api/v1/admin/campaigns', { method: 'POST', body: data }),
   updateCampaignStatus: (id, estado) =>
     request(`/api/v1/admin/campaigns/${id}/status`, { method: 'PATCH', body: { estado } }),
+  getNfcCampaignUrl: (id) => request(`/api/v1/admin/campaigns/${encodeURIComponent(id)}/nfc-link`),
   updateCampaignContent: (id, content) =>
     request(`/api/v1/admin/campaigns/${id}/content`, { method: 'PUT', body: content }),
 
@@ -124,8 +125,14 @@ export const api = {
     request('/api/v1/events', { method: 'POST', body: event, keepalive }),
 
   // Reportes
-  listReports: (allVersions = false) =>
-    request(`/api/v1/admin/reports${allVersions ? '?versions=all' : ''}`),
+  listReports: (allVersions = false, period = {}) => {
+    const params = new URLSearchParams()
+    if (allVersions) params.set('versions', 'all')
+    if (period.from) params.set('from', period.from)
+    if (period.to) params.set('to', period.to)
+    const query = params.toString()
+    return request(`/api/v1/admin/reports${query ? `?${query}` : ''}`)
+  },
   getReport: (id, version) =>
     request(`/api/v1/admin/reports/${encodeURIComponent(id)}${version ? `?version=${version}` : ''}`),
   adminHealth: () => request('/api/v1/admin/health'),

@@ -22,6 +22,7 @@ export function detectCapabilities(navigatorRef = typeof navigator !== 'undefine
   const ua = navigatorRef?.userAgent || ''
   const platform = detectPlatform(ua, navigatorRef)
   const browser = detectBrowser(ua)
+  const androidVersion = platform.family === 'android' ? parseAndroidVersion(ua) : null
   const iosVersion = platform.family === 'ios' ? parseIOSVersion(ua, navigatorRef) : null
   const inAppBrowser = detectInAppBrowser(ua)
   const secureContext = Boolean(windowRef?.isSecureContext) || isLocalhost(windowRef?.location?.hostname)
@@ -54,6 +55,18 @@ export function detectCapabilities(navigatorRef = typeof navigator !== 'undefine
     blockers.push({
       code: 'NO_WASM_SIMD',
       message: 'El navegador no soporta WebAssembly SIMD, requerido por el motor 8th Wall. Actualiza el sistema operativo y el navegador.',
+    })
+  }
+
+  if (platform.family === 'android' && androidVersion && androidVersion.major < 10) {
+    blockers.push({
+      code: 'ANDROID_TOO_OLD',
+      message: `Android ${formatVersion(androidVersion)} no es compatible. Se requiere Android 10 o superior.`,
+    })
+  } else if (platform.family === 'android' && !androidVersion) {
+    warnings.push({
+      code: 'ANDROID_VERSION_UNKNOWN',
+      message: 'No se pudo determinar la versión de Android. El proyecto requiere Android 10 o superior.',
     })
   }
 
@@ -100,6 +113,7 @@ export function detectCapabilities(navigatorRef = typeof navigator !== 'undefine
     warnings,
     platform,
     browser,
+    androidVersion,
     iosVersion,
     inAppBrowser,
     secureContext,
@@ -140,6 +154,13 @@ function parseIOSVersion(ua, navigatorRef) {
   // iPadOS 13+ se presenta como MacIntel y no expone la versión de iOS en el UA.
   // Devolvemos null para no asumir una versión compatible.
   return null
+}
+
+function parseAndroidVersion(ua) {
+  const match = String(ua || '').match(/Android\s+([\d.]+)/i)
+  if (!match) return null
+  const [major, minor = '0', patch = '0'] = match[1].split('.')
+  return { major: Number(major), minor: Number(minor), patch: Number(patch) }
 }
 
 function versionFrom(ua, regex) {

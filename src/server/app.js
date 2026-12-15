@@ -22,7 +22,7 @@ function requestBaseUrl(req) {
 const { PaseoAranjuezCoreService } = require('./core-service')
 const { signToken, requireAuth } = require('./auth')
 const { capabilitiesFor } = require('./permissions')
-const { validateLoginInput } = require('./validation')
+const { validateLoginInput, validateDateQuery } = require('./validation')
 
 const ROOT = path.resolve(__dirname, '..', '..')
 const CLIENT_DIST = path.join(ROOT, 'client', 'dist')
@@ -58,11 +58,38 @@ function corsOptions() {
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean)
-  if (configured.length === 0) return { origin: true, credentials: true }
+  if (configured.length === 0) return { origin: false, credentials: true }
   return { origin: configured, credentials: true }
 }
 
+function assertProductionSecurityConfig() {
+  if (process.env.NODE_ENV !== 'production') return
+  if (process.env.AUTH_DISABLED === 'true') {
+    throw new Error('AUTH_DISABLED no puede estar activo en producción.')
+  }
+  const secret = process.env.AUTH_SECRET || process.env.JWT_SECRET || ''
+  if (secret.length < 32 || secret === 'cambia-este-secreto-en-produccion') {
+    throw new Error('Configura AUTH_SECRET con al menos 32 caracteres antes de iniciar en producción.')
+  }
+  let publicUrl
+  try {
+    publicUrl = new URL(process.env.PUBLIC_BASE_URL || '')
+  } catch {
+    throw new Error('PUBLIC_BASE_URL debe ser una URL HTTPS pública en producción.')
+  }
+  if (publicUrl.protocol !== 'https:') {
+    throw new Error('PUBLIC_BASE_URL debe usar HTTPS en producción.')
+  }
+  const origins = String(process.env.CORS_ORIGINS || '').split(',').map((value) => value.trim()).filter(Boolean)
+  if (origins.some((origin) => {
+    try { return new URL(origin).protocol !== 'https:' } catch { return true }
+  })) {
+    throw new Error('Todos los orígenes CORS de producción deben ser URLs HTTPS válidas.')
+  }
+}
+
 function createServer(service = new PaseoAranjuezCoreService()) {
+  assertProductionSecurityConfig()
   const app = express()
   app.use(cors(corsOptions()))
   app.use(express.json({ limit: '1mb' }))
@@ -231,6 +258,19 @@ function createServer(service = new PaseoAranjuezCoreService()) {
     }
   })
 
+  app.get('/api/v1/admin/campaigns/:campaignId/nfc-link', requireAuth, permit('writeNfcTag'), async (req, res) => {
+    try {
+      const campaign = await service.getCampaignById(req.params.campaignId)
+      if (!campaign) return res.status(404).json({ error: 'La campaña no existe.' })
+      const link = new URL(`/ar/${encodeURIComponent(campaign.campaign_id)}`, requestBaseUrl(req))
+      link.searchParams.set('source', 'NFC')
+      const url = link.toString()
+      return res.status(200).json({ campaignId: campaign.campaign_id, url })
+    } catch (err) {
+      return res.status(err.statusCode || 500).json({ error: err.message })
+    }
+  })
+
   app.put('/api/v1/admin/campaigns/:campaignId/content', requireAuth, permit('updateCampaignContent'), async (req, res) => {
     try {
       const updated = await service.updateCampaignContent(req.params.campaignId, req.body, req.user.rol)
@@ -296,7 +336,12 @@ function createServer(service = new PaseoAranjuezCoreService()) {
     try {
       const allVersions = req.query.versions === 'all'
       if (allVersions) service.authorizeAdminOperation(req.user.rol, 'viewAllVersions')
-      const reports = await service.listReports({ latestOnly: !allVersions })
+      const from = validateDateQuery(req.query.from, 'La fecha inicial del reporte')
+      const to = validateDateQuery(req.query.to, 'La fecha final del reporte')
+      if (from && to && from > to) {
+        return res.status(400).json({ error: 'La fecha inicial no puede ser posterior a la fecha final.' })
+      }
+      const reports = await service.listReports({ latestOnly: !allVersions, from, to })
       return res.status(200).json(reports)
     } catch (err) {
       return res.status(500).json({ error: err.message })
@@ -309,7 +354,12 @@ function createServer(service = new PaseoAranjuezCoreService()) {
       if (version !== null && (!Number.isInteger(version) || version < 1)) {
         return res.status(400).json({ error: 'La versión debe ser un número entero positivo.' })
       }
-      const report = await service.computeCampaignMetrics(req.params.campaignId, version)
+      const from = validateDateQuery(req.query.from, 'La fecha inicial del reporte')
+      const to = validateDateQuery(req.query.to, 'La fecha final del reporte')
+      if (from && to && from > to) {
+        return res.status(400).json({ error: 'La fecha inicial no puede ser posterior a la fecha final.' })
+      }
+      const report = await service.computeCampaignMetrics(req.params.campaignId, version, { from, to })
       return res.status(200).json(report)
     } catch (err) {
       return res.status(err.statusCode || 500).json({ error: err.message })

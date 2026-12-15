@@ -6,6 +6,7 @@ import Stores from './views/Stores.jsx'
 import Assets from './views/Assets.jsx'
 import Reports from './views/Reports.jsx'
 import Health from './views/Health.jsx'
+import NfcProgrammer from './views/NfcProgrammer.jsx'
 import HowToTest from './views/HowToTest.jsx'
 import CampaignModal from './components/CampaignModal.jsx'
 import StoreModal from './components/StoreModal.jsx'
@@ -22,6 +23,7 @@ const VIEW_TITLES = {
   campaigns: 'Campañas',
   stores: 'Locales comerciales',
   assets: 'Producción AR',
+  nfc: 'Programar tarjeta NFC',
   reports: 'Reportes',
   health: 'Estado del sistema',
   howtotest: 'Cómo probar',
@@ -29,9 +31,10 @@ const VIEW_TITLES = {
 
 function getPublicAccess() {
   if (typeof window === 'undefined') return null
+  const source = new URLSearchParams(window.location.search).get('source')
   const pathMatch = window.location.pathname.match(/^\/ar\/([^/]+)/)
   if (pathMatch) {
-    return { campaignId: decodeURIComponent(pathMatch[1]), accessMechanism: 'QR_CODE' }
+    return { campaignId: decodeURIComponent(pathMatch[1]), accessMechanism: source === 'NFC' ? 'NFC' : 'QR_CODE' }
   }
   const params = new URLSearchParams(window.location.search)
   const campaignId = params.get('campaign')
@@ -259,6 +262,7 @@ export default function App() {
                 />
               )}
               {view === 'assets' && <Assets capabilities={capabilities} showToast={showToast} />}
+              {view === 'nfc' && <NfcProgrammer campaigns={campaigns} />}
               {view === 'reports' && <Reports reports={reports} capabilities={capabilities} onRefresh={refresh} />}
               {view === 'health' && <Health />}
               {view === 'howtotest' && (

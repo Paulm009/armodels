@@ -3,7 +3,7 @@
  * para mostrar avisos antes de enviar, sin sustituir nunca la validación HTTP.
  */
 export const RUBROS = ['Gastronomía', 'Retail / Moda', 'Entretenimiento / Cine', 'Servicios / Oficinas']
-export const CAMPAIGN_STATES = ['EN_PREPARACION', 'PUBLICADA', 'ARCHIVADA', 'VENCIDA']
+export const CAMPAIGN_STATES = ['EN_PREPARACION', 'PUBLICADA', 'ARCHIVADA']
 export const ALLOWED_MEDIA_MIME = ['image/png', 'image/jpeg', 'video/mp4']
 export const MAX_FILE_BYTES = 15 * 1024 * 1024
 
@@ -11,11 +11,23 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 const CAMPAIGN_ID = /^[A-Za-z0-9_-]{3,64}$/
 
 export function todayISO() {
-  return new Date().toISOString().slice(0, 10)
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/La_Paz',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
 }
 
 export function addDaysISO(days) {
-  return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const date = new Date(`${todayISO()}T12:00:00-04:00`)
+  date.setUTCDate(date.getUTCDate() + days)
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/La_Paz',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date)
 }
 
 export function isBlank(value) {
@@ -134,7 +146,8 @@ export function validateCampaignInput(input = {}, { referenceDate = todayISO() }
       ? null
       : 'La URL del CTA debe usar http:// o https://.'
 
-  errors.target_name = isBlank(input.target_name)
+  const selectedTargets = Array.isArray(input.target_names) ? input.target_names : (input.target_name ? [input.target_name] : [])
+  errors.target_name = selectedTargets.length === 0
     ? 'Selecciona o sube un afiche para el seguimiento de imagen.'
     : null
 

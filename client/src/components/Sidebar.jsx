@@ -5,6 +5,7 @@ const NAV_ITEMS = [
   { key: 'campaigns', label: 'Campañas', icon: '◇', capabilities: ['viewCampaigns'] },
   { key: 'stores', label: 'Locales comerciales', icon: '⌂', capabilities: ['viewLocales'] },
   { key: 'assets', label: 'Producción AR', icon: '▣', capabilities: ['createImageTarget', 'storeMedia'] },
+  { key: 'nfc', label: 'Programar tarjeta NFC', icon: '◉', capabilities: ['writeNfcTag'] },
   { key: 'reports', label: 'Reportes', icon: '≋', capabilities: ['viewReports'] },
   { key: 'health', label: 'Estado del sistema', icon: '◉', capabilities: ['viewHealth'] },
   { key: 'howtotest', label: 'Cómo probar', icon: '?', capabilities: ['testExperience'] },

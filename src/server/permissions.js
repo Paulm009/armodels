@@ -1,6 +1,6 @@
 /**
  * Matriz de permisos por rol (XP: una única fuente de verdad para RBAC).
- * Operaciones de lectura/base + operaciones exclusivas de cada rol.
+ * Operaciones de lectura/base y capacidades por rol.
  */
 const BASE_READ = [
   'viewCampaigns',
@@ -19,12 +19,6 @@ const ROLE_CAPABILITIES = {
     'saveCampaign',
     'updateCampaignContent',
   ]),
-  GERENCIA: new Set([
-    ...BASE_READ,
-    'viewAllVersions',
-    'saveCampaign',
-    'updateCampaignStatus',
-  ]),
   PRODUCCION_DISENO: new Set([
     ...BASE_READ,
     'createImageTarget',
@@ -35,8 +29,18 @@ const ROLE_CAPABILITIES = {
     ...BASE_READ,
     'viewAllVersions',
     'viewHealth',
+    'writeNfcTag',
+  ]),
+  GERENCIA: new Set([
+    ...BASE_READ,
+    'viewAllVersions',
+    'updateCampaignStatus',
   ]),
 }
+
+// Gerencia puede realizar todas las operaciones del sistema, incluidas las
+// asignadas normalmente a Marketing, Producción y Diseño, y Tecnología.
+ROLE_CAPABILITIES.GERENCIA = new Set(Object.values(ROLE_CAPABILITIES).flatMap((capabilities) => Array.from(capabilities)))
 
 const ROLE_LABELS = {
   DIRECCION_MARKETING: 'Dirección de Marketing',

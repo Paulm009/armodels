@@ -104,7 +104,7 @@ model Sesion {
   sessionId       String    @id @map("session_id")
   campaignId      String    @map("campaign_id")
   campaignVersion Int       @map("campaign_version")
-  accessMechanism String    @map("access_mechanism") // QR_CODE | DIRECT_URL
+  accessMechanism String    @map("access_mechanism") // QR_CODE | NFC | DIRECT_URL
   deviceFamily    String    @map("device_family")
   userAgent       String?   @map("user_agent")
   engineVersion   String?   @map("engine_version")

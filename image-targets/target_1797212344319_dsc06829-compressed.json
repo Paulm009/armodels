@@ -1,0 +1,24 @@
+{
+  "imagePath": "image-targets/target_1797212344319_dsc06829-compressed_luminance.png",
+  "metadata": null,
+  "name": "target_1797212344319_dsc06829-compressed",
+  "type": "PLANAR",
+  "properties": {
+    "left": 0,
+    "top": 214,
+    "width": 2560,
+    "height": 3413,
+    "isRotated": false,
+    "originalWidth": 2560,
+    "originalHeight": 3840
+  },
+  "resources": {
+    "originalImage": "target_1797212344319_dsc06829-compressed_original.png",
+    "croppedImage": "target_1797212344319_dsc06829-compressed_cropped.png",
+    "thumbnailImage": "target_1797212344319_dsc06829-compressed_thumbnail.png",
+    "luminanceImage": "target_1797212344319_dsc06829-compressed_luminance.png"
+  },
+  "created": 1797212344795,
+  "updated": 1797212344795,
+  "qrAccessUrl": "http://localhost:3000/ar/camp-1797212336263"
+}

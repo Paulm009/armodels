@@ -80,7 +80,7 @@ function extractToken(req) {
 
 function requireAuth(req, res, next) {
   if (process.env.AUTH_DISABLED === 'true') {
-    req.user = { id: 'dev', usuario: 'dev', nombre: 'Modo demostración', rol: 'DIRECCION_MARKETING' }
+    req.user = { id: 'dev', usuario: 'dev', nombre: 'Modo demostración', rol: 'GERENCIA' }
     return next()
   }
   const token = extractToken(req)

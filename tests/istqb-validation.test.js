@@ -6,17 +6,18 @@
  * ============================================================================
  */
 const assert = require('assert')
-const { execSync } = require('child_process')
+const { execFileSync } = require('child_process')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const vm = require('vm')
 const sharp = require('sharp')
 const { PaseoAranjuezCoreService } = require('../src/server/core-service')
 const { newPrismaClient } = require('../src/server/db')
 const { hashPassword, verifyPassword } = require('../src/server/auth')
 const { build8thWallTargetMetadata } = require('../scripts/prepare-image-targets')
 
-const TEST_DATABASE_URL = 'file:./test.db'
+const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL || 'file:./test.db'
 const QR_TEST_WIDTH = 600
 const QR_TEST_HEIGHT = 800
 const QR_TEST_POSTER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="${QR_TEST_WIDTH}" height="${QR_TEST_HEIGHT}">
@@ -34,13 +35,26 @@ function brightness(pixel) {
   return pixel.reduce((sum, channel) => sum + channel, 0) / 3
 }
 
+function boliviaDateOffset(days = 0) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/La_Paz', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date())
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]))
+  const date = new Date(`${values.year}-${values.month}-${values.day}T12:00:00.000Z`)
+  date.setUTCDate(date.getUTCDate() + days)
+  return date.toISOString().slice(0, 10)
+}
+
 function prepareTestDatabase() {
-  // Aplica las migraciones a una base de datos SQLite de prueba aislada.
-  execSync('npx prisma migrate deploy', {
-    env: { ...process.env, DATABASE_URL: TEST_DATABASE_URL },
-    stdio: 'ignore',
-    cwd: require('path').resolve(__dirname, '..'),
-  })
+  // En el flujo normal aplica migraciones. Un fixture ya migrado permite
+  // ejecutar la suite sin descargar el schema engine en entornos aislados.
+  if (process.env.SKIP_TEST_MIGRATE !== 'true') {
+    execFileSync(process.execPath, [require.resolve('prisma/build/index.js'), 'migrate', 'deploy'], {
+      env: { ...process.env, DATABASE_URL: TEST_DATABASE_URL },
+      stdio: 'ignore',
+      cwd: require('path').resolve(__dirname, '..'),
+    })
+  }
   return newPrismaClient(TEST_DATABASE_URL)
 }
 
@@ -284,9 +298,9 @@ async function runValidationSuite() {
     assert.strictEqual(active.imageTargetData[0].targetId, 'TGT-01')
   })
 
-  const tomorrowISO = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
-  const laterISO = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
-  const yesterdayISO = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const tomorrowISO = boliviaDateOffset(1)
+  const laterISO = boliviaDateOffset(10)
+  const yesterdayISO = boliviaDateOffset(-1)
   const baseCampaign = (overrides = {}) => ({
     campaign_id: 'CMP-VALIDACION',
     local_id: localId,
@@ -393,18 +407,24 @@ async function runValidationSuite() {
   // PRUEBA 20: RBAC - Tecnología y Operaciones ve telemetría del sistema
   await recordTest('TC-20', 'Reservar el diagnóstico del sistema para Tecnología y Operaciones', async () => {
     assert.strictEqual(service.authorizeAdminOperation('TECNOLOGIA_OPERACIONES', 'viewHealth'), true)
+    assert.strictEqual(service.authorizeAdminOperation('TECNOLOGIA_OPERACIONES', 'writeNfcTag'), true)
     assert.throws(() => service.authorizeAdminOperation('COMMUNITY_MANAGER', 'viewHealth'), /Acceso denegado \(403\)/)
     const health = await service.getSystemHealth()
     assert.strictEqual(health.ok, true)
     assert.ok(health.eventos >= 1)
   })
 
-  // PRUEBA 21: RBAC - Gerencia no guarda borradores, solo aprueba/publica
-  await recordTest('TC-21', 'Reservar los borradores de campaña para Dirección de Marketing', async () => {
-    await assert.rejects(
-      () => service.saveCampaign(baseCampaign({ campaign_id: 'CMP-GER-BORRADOR' }), 'GERENCIA'),
-      /Solo Dirección de Marketing/i
-    )
+  // PRUEBA 21: Gerencia puede crear y editar campañas además de aprobarlas
+  await recordTest('TC-21', 'Permitir a Gerencia crear campañas en preparación', async () => {
+    const saved = await service.saveCampaign(baseCampaign({ campaign_id: 'CMP-GER-BORRADOR' }), 'GERENCIA')
+    assert.strictEqual(saved.estado, 'EN_PREPARACION')
+    assert.doesNotThrow(() => service.authorizeAdminOperation('GERENCIA', 'updateCampaignContent'))
+    assert.doesNotThrow(() => service.authorizeAdminOperation('GERENCIA', 'updateCampaignStatus'))
+    assert.doesNotThrow(() => service.authorizeAdminOperation('GERENCIA', 'registerLocal'))
+    assert.doesNotThrow(() => service.authorizeAdminOperation('GERENCIA', 'createImageTarget'))
+    assert.doesNotThrow(() => service.authorizeAdminOperation('GERENCIA', 'storeMedia'))
+    assert.doesNotThrow(() => service.authorizeAdminOperation('GERENCIA', 'viewHealth'))
+    assert.doesNotThrow(() => service.authorizeAdminOperation('GERENCIA', 'writeNfcTag'))
   })
 
   // PRUEBA 22: URL pública del QR apunta directamente a la experiencia AR
@@ -551,6 +571,156 @@ async function runValidationSuite() {
     } finally {
       fs.rmSync(targetsDir, { recursive: true, force: true })
     }
+  })
+
+  await recordTest('TC-26', 'Mantener activa una campaña durante todo su último día local', async () => {
+    const campaign = baseCampaign({
+      campaign_id: 'CMP-FIN-INCLUSIVO',
+      estado: 'PUBLICADA',
+      fecha_inicio: '2026-11-01',
+      fecha_fin: '2026-11-15',
+      target: {
+        target_id: 'TGT-FIN', nombre_tecnico: 'cafe_altura',
+        image_path: '/image-targets/cafe_altura_luminance.png', properties: {},
+      },
+      content: {
+        media_url: '/media/promo_cafe_altura.png', condiciones_texto: 'Válida el último día.',
+      },
+    })
+    await service.saveCampaign(campaign, 'GERENCIA', '2026-11-15')
+    const result = await service.getActiveCampaignForVisitor('CMP-FIN-INCLUSIVO', '2026-11-15')
+    assert.strictEqual(result.status, 'ACTIVE')
+  })
+
+  await recordTest('TC-27', 'Asociar varios afiches con su contenido en la misma versión', async () => {
+    const campaign = baseCampaign({
+      campaign_id: 'CMP-MULTI-AFICHE',
+      estado: 'PUBLICADA',
+      fecha_inicio: '2026-11-01',
+      fecha_fin: '2026-12-31',
+      targets: [
+        { target_id: 'TGT-MULTI-1', nombre_tecnico: 'cafe_altura', image_path: '/image-targets/cafe_altura_luminance.png', properties: {} },
+        { target_id: 'TGT-MULTI-2', nombre_tecnico: 'iconic_models', image_path: '/image-targets/iconic_models_luminance.png', properties: {} },
+      ],
+      target: undefined,
+      content: undefined,
+      contents: [
+        { media_url: '/media/promo_cafe_altura.png', titulo_promocion: 'Café Altura', condiciones_texto: 'Solo en Café Altura.' },
+        { media_url: '/media/promo_iconic_models.png', titulo_promocion: 'Iconic Models', condiciones_texto: 'Solo en Iconic Models.' },
+      ],
+    })
+    await service.saveCampaign(campaign, 'GERENCIA', '2026-11-10')
+    const publicResult = await service.getActiveCampaignForVisitor('CMP-MULTI-AFICHE', '2026-11-15')
+    assert.strictEqual(publicResult.imageTargetData.length, 2)
+    assert.deepStrictEqual(
+      publicResult.imageTargetData.map((target) => target.content?.condiciones_texto),
+      ['Solo en Café Altura.', 'Solo en Iconic Models.']
+    )
+  })
+
+  await recordTest('TC-28', 'Crear una nueva versión al editar contenido y conservar la versión publicada anterior', async () => {
+    const oldVersion = await service.getCampaignById('CMP-MULTI-AFICHE', 1)
+    const updated = await service.updateCampaignContent('CMP-MULTI-AFICHE', {
+      titulo_promocion: 'Promoción actualizada',
+      condiciones_texto: 'Condiciones nuevas.',
+    }, 'DIRECCION_MARKETING')
+    const oldAfter = await service.getCampaignById('CMP-MULTI-AFICHE', 1)
+    assert.strictEqual(updated.version, 2)
+    assert.strictEqual(oldAfter.content.titulo_promocion, oldVersion.content.titulo_promocion)
+    assert.strictEqual(oldAfter.content.condiciones_texto, 'Solo en Café Altura.')
+    assert.strictEqual(updated.targets.length, 2)
+    assert.ok(updated.contents.every((item) => item.titulo_promocion === 'Promoción actualizada'))
+  })
+
+  await recordTest('TC-29', 'Filtrar indicadores por período local inclusivo', async () => {
+    const inside = await service.computeCampaignMetrics('CMP-ACTIVA-01', 1, {
+      from: '2026-11-10', to: '2026-11-10',
+    })
+    const outside = await service.computeCampaignMetrics('CMP-ACTIVA-01', 1, {
+      from: '2026-11-11', to: '2026-11-11',
+    })
+    assert.strictEqual(inside.uniqueEventsCount, 8)
+    assert.strictEqual(outside.uniqueEventsCount, 0)
+  })
+
+  await recordTest('TC-30', 'Limitar los estados administrables a preparación, publicada y archivada', async () => {
+    await assert.rejects(
+      () => service.saveCampaign(baseCampaign({ campaign_id: 'CMP-ESTADO-VENCIDA', estado: 'VENCIDA' }), 'DIRECCION_MARKETING'),
+      /estado .* no es válido/i
+    )
+  })
+
+  await recordTest('TC-31', 'Rechazar afiches cuyo QR apunta a otra campaña', async () => {
+    await assert.rejects(
+      () => service.saveCampaign(baseCampaign({
+        campaign_id: 'CMP-QR-INCORRECTO',
+        estado: 'PUBLICADA',
+        fecha_inicio: '2026-11-01',
+        fecha_fin: '2026-12-31',
+        target: {
+          target_id: 'TGT-QR-INCORRECTO', nombre_tecnico: 'cafe_altura',
+          image_path: '/image-targets/cafe_altura_luminance.png',
+          qr_access_url: 'https://webar.example/ar/OTRA-CAMPANA',
+        },
+        content: { media_url: '/media/promo_cafe_altura.png', condiciones_texto: 'Condiciones' },
+      }), 'GERENCIA', '2026-11-10'),
+      /misma campaña/i
+    )
+  })
+
+  await recordTest('TC-32', 'Impedir el arranque de producción sin seguridad y URL HTTPS configuradas', async () => {
+    const previous = {
+      NODE_ENV: process.env.NODE_ENV,
+      AUTH_DISABLED: process.env.AUTH_DISABLED,
+      AUTH_SECRET: process.env.AUTH_SECRET,
+      JWT_SECRET: process.env.JWT_SECRET,
+      PUBLIC_BASE_URL: process.env.PUBLIC_BASE_URL,
+      CORS_ORIGINS: process.env.CORS_ORIGINS,
+    }
+    try {
+      const { createServer } = require('../src/server/app')
+      process.env.NODE_ENV = 'production'
+      process.env.AUTH_DISABLED = 'true'
+      assert.throws(() => createServer({}), /AUTH_DISABLED/i)
+      process.env.AUTH_DISABLED = 'false'
+      process.env.AUTH_SECRET = 'x'.repeat(40)
+      process.env.PUBLIC_BASE_URL = 'http://webar.example'
+      assert.throws(() => createServer({}), /HTTPS/i)
+      process.env.PUBLIC_BASE_URL = 'https://webar.example'
+      process.env.CORS_ORIGINS = 'http://portal.example'
+      assert.throws(() => createServer({}), /CORS.*HTTPS/i)
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  })
+
+  await recordTest('TC-33', 'Bloquear Android anterior a la versión 10 según el alcance del proyecto', () => {
+    const sourcePath = path.join(__dirname, '..', 'client', 'src', 'webar', 'capabilities.js')
+    const source = fs.readFileSync(sourcePath, 'utf8')
+      .replaceAll('export function ', 'function ')
+      .replace('export { IOS_SAFARI_MIN, IOS_WEBVIEW_MIN }', '')
+      + '\nglobalThis.detectCapabilitiesForTest = detectCapabilities;'
+    const context = { Uint8Array, WebAssembly }
+    vm.runInNewContext(source, context, { filename: sourcePath })
+    const makeInputs = (version) => ({
+      navigator: {
+        userAgent: `Mozilla/5.0 (Linux; Android ${version}; Pixel) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36`,
+        mediaDevices: { getUserMedia() {} },
+      },
+      window: {
+        isSecureContext: true,
+        document: { createElement: () => ({ getContext: () => ({}) }) },
+        WebAssembly: { validate: () => true },
+      },
+    })
+    const old = context.detectCapabilitiesForTest(...Object.values(makeInputs('9')))
+    const supported = context.detectCapabilitiesForTest(...Object.values(makeInputs('10')))
+    assert.ok(old.blockers.some((blocker) => blocker.code === 'ANDROID_TOO_OLD'))
+    assert.strictEqual(supported.androidVersion.major, 10)
+    assert.ok(!supported.blockers.some((blocker) => blocker.code === 'ANDROID_TOO_OLD'))
   })
 
   await prisma.$disconnect()
