@@ -104,8 +104,8 @@ export const api = {
     request(`/api/v1/admin/campaigns${allVersions ? '?versions=all' : ''}`),
   listCampaignVersions: (id) => request(`/api/v1/admin/campaigns/${id}/versions`),
   createCampaign: (data) => request('/api/v1/admin/campaigns', { method: 'POST', body: data }),
-  updateCampaignStatus: (id, estado) =>
-    request(`/api/v1/admin/campaigns/${id}/status`, { method: 'PATCH', body: { estado } }),
+  updateCampaignStatus: (id, estado, version) =>
+    request(`/api/v1/admin/campaigns/${id}/status`, { method: 'PATCH', body: { estado, version } }),
   getNfcCampaignUrl: (id) => request(`/api/v1/admin/campaigns/${encodeURIComponent(id)}/nfc-link`),
   updateCampaignContent: (id, content) =>
     request(`/api/v1/admin/campaigns/${id}/content`, { method: 'PUT', body: content }),

@@ -52,7 +52,7 @@ export default function CampaignModal({ editing, locales, capabilities = [], onC
       ? {
           nombre: editing.nombre || '',
           local_id: editing.local_id || '',
-          estado: editing.estado || 'EN_PREPARACION',
+          estado: 'EN_PREPARACION',
           fecha_inicio: editing.fecha_inicio || todayISO(),
           fecha_fin: editing.fecha_fin || addDaysISO(30),
           titulo_promocion: editing.content?.titulo_promocion || '',
@@ -233,9 +233,11 @@ export default function CampaignModal({ editing, locales, capabilities = [], onC
   }
 
   async function handleSave() {
-    const errors = validateCampaignInput({ ...form, campaign_id: campaignId })
-    if (form.estado === 'PUBLICADA' && !canPublish) {
-      errors.estado = 'Solo Gerencia puede publicar una campaña.'
+    const errors = validateCampaignInput({ ...form, campaign_id: campaignId }, {
+      originalStartDate: editing?.fecha_inicio,
+    })
+    if (form.estado !== 'EN_PREPARACION' && !canPublish) {
+      errors.estado = 'Solo Gerencia puede publicar o archivar una campaña.'
     }
     setFieldErrors(errors)
     if (hasErrors(errors)) {
@@ -247,7 +249,8 @@ export default function CampaignModal({ editing, locales, capabilities = [], onC
     setErr(null)
 
     const targets = selectedTargets.map((target) => ({
-      target_id: `tgt-${target.name}`,
+      target_id: editing?.targets?.find((previousTarget) => previousTarget.nombre_tecnico === target.name)?.target_id
+        || `tgt-${target.name}`,
       nombre_tecnico: target.name,
       image_path: target.imagePath || `/image-targets/${target.name}_luminance.png`,
       thumbnail_path: target.thumbnail || `/image-targets/${target.name}_thumbnail.png`,
@@ -352,8 +355,8 @@ export default function CampaignModal({ editing, locales, capabilities = [], onC
                 aria-invalid={Boolean(fieldErrors.estado)}
               >
                 <option value="EN_PREPARACION">En preparación</option>
-                {canPublish || form.estado === 'PUBLICADA' ? <option value="PUBLICADA">Publicada</option> : null}
-                <option value="ARCHIVADA">Archivada</option>
+                {canPublish && <option value="PUBLICADA">Publicada</option>}
+                {canPublish && <option value="ARCHIVADA">Archivada</option>}
               </select>
             </Field>
             <Field label="Fecha inicio" error={fieldErrors.fecha_inicio}>
@@ -475,7 +478,7 @@ export default function CampaignModal({ editing, locales, capabilities = [], onC
               </div>
             ) : (
               <p className="mt-2 text-[11px] text-[#657069]">
-                La subida de afiches la realiza Producción y Diseño. Aquí solo seleccionas un objetivo existente.
+                La subida de afiches la realiza Producción y Diseño o Gerencia. Aquí solo seleccionas un objetivo existente.
               </p>
             )}
             {fieldErrors.target_file && <p className="text-[11px] text-red-700">{fieldErrors.target_file}</p>}
@@ -574,7 +577,7 @@ export default function CampaignModal({ editing, locales, capabilities = [], onC
               </div>
             ) : (
               <p className="text-[11px] text-[#657069]">
-                La subida de medios la realiza Producción y Diseño. Puedes usar una URL ya aprobada.
+                La subida de medios la realiza Producción y Diseño, Dirección de Marketing o Gerencia. Puedes usar una URL ya aprobada.
               </p>
             )}
             {fieldErrors.media_file && <p className="text-[11px] text-red-700">{fieldErrors.media_file}</p>}

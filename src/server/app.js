@@ -164,7 +164,8 @@ function createServer(service = new PaseoAranjuezCoreService()) {
   // ============ PÚBLICO (VISITANTE) ============
   app.get('/api/v1/public/campaigns/:campaignId', async (req, res) => {
     try {
-      const result = await service.getActiveCampaignForVisitor(req.params.campaignId, req.query.date)
+      const result = await service.getActiveCampaignForVisitor(req.params.campaignId)
+      res.setHeader('Cache-Control', 'no-store')
       if (!result.found) return res.status(404).json(result)
       return res.status(200).json(result)
     } catch (err) {
@@ -251,7 +252,11 @@ function createServer(service = new PaseoAranjuezCoreService()) {
 
   app.patch('/api/v1/admin/campaigns/:campaignId/status', requireAuth, permit('updateCampaignStatus'), async (req, res) => {
     try {
-      const updated = await service.updateCampaignStatus(req.params.campaignId, req.body.estado, req.user.rol)
+      const { estado, version = null } = req.body
+      if (version !== null && (!Number.isInteger(version) || version < 1)) {
+        return res.status(400).json({ error: 'La versión debe ser un número entero positivo.' })
+      }
+      const updated = await service.updateCampaignStatus(req.params.campaignId, estado, req.user.rol, version)
       return res.status(200).json(updated)
     } catch (err) {
       return res.status(err.statusCode || 400).json({ error: err.message })

@@ -107,7 +107,7 @@ export function validateLocalInput(input = {}) {
   return Object.fromEntries(Object.entries(errors).filter(([, message]) => message))
 }
 
-export function validateCampaignInput(input = {}, { referenceDate = todayISO() } = {}) {
+export function validateCampaignInput(input = {}, { referenceDate = todayISO(), originalStartDate = null } = {}) {
   const errors = {}
 
   const campaignId = cleanText(input.campaign_id)
@@ -121,8 +121,8 @@ export function validateCampaignInput(input = {}, { referenceDate = todayISO() }
 
   if (!validISODate(input.fecha_inicio)) {
     errors.fecha_inicio = 'La fecha de inicio debe tener el formato AAAA-MM-DD.'
-  } else if (String(input.fecha_inicio) < referenceDate) {
-    errors.fecha_inicio = 'La fecha de inicio no puede ser anterior a hoy. Usa la fecha actual o una futura.'
+  } else if (input.fecha_inicio < referenceDate && input.fecha_inicio !== originalStartDate) {
+    errors.fecha_inicio = 'Usa una fecha actual o futura, o conserva la fecha original de la campaña.'
   }
 
   if (!validISODate(input.fecha_fin)) {

@@ -316,7 +316,7 @@ class PaseoAranjuezCoreService {
   async saveCampaign(campaignInput, userRole = 'DIRECCION_MARKETING', referenceDateStr = null) {
     this.authorizeAdminOperation(userRole, 'saveCampaign')
     const valid = validateCampaignInput(campaignInput, {
-      enforceFutureStart: !referenceDateStr,
+      enforceFutureStart: false,
       referenceDate: referenceDateStr ? parseDate(referenceDateStr) : null,
     })
     const {
@@ -342,6 +342,7 @@ class PaseoAranjuezCoreService {
       err.statusCode = 403
       throw err
     }
+    if (estado === 'ARCHIVADA') this.authorizeAdminOperation(userRole, 'updateCampaignStatus')
 
     const local = await this.prisma.local.findUnique({ where: { id: local_id } })
     if (!local) {
@@ -371,9 +372,6 @@ class PaseoAranjuezCoreService {
       }
     }
 
-    const count = await this.prisma.campana.count({ where: { campaignId: campaign_id } })
-    const nextVersion = count + 1
-
     const normalizedTargets = targets.length ? targets : [{}]
     const normalizedContents = contents.length ? contents : [{}]
 
@@ -385,11 +383,22 @@ class PaseoAranjuezCoreService {
       for (const content of normalizedContents) assertMediaAsset(content.media_url || content.mediaUrl)
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    const nextVersion = await this.prisma.$transaction(async (tx) => {
+      const previous = await tx.campana.findFirst({
+        where: { campaignId: campaign_id },
+        orderBy: { version: 'desc' },
+        select: { version: true, fechaInicio: true },
+      })
+      if (!referenceDateStr && fecha_inicio < referenceDate && fecha_inicio !== toISODate(previous?.fechaInicio)) {
+        const error = new Error('La fecha de inicio no puede ser anterior a hoy, salvo si conservas la fecha original de la campaña.')
+        error.statusCode = 400
+        throw error
+      }
+      const version = (previous?.version || 0) + 1
       const campana = await tx.campana.create({
         data: {
           campaignId: campaign_id,
-          version: nextVersion,
+          version,
           localId: local_id,
           nombre,
           estado,
@@ -406,7 +415,7 @@ class PaseoAranjuezCoreService {
         const objetivo = await tx.imagenObjetivo.create({
           data: {
             targetId: t.target_id || `${campaign_id}-target-${createdTargets.length + 1}`,
-            version: nextVersion,
+            version,
             campanaId: campana.id,
             nombreTecnico: targetName,
             imagePath: normalizeTargetAsset(t.image_path || t.imagePath, `${targetName}_luminance.png`),
@@ -440,6 +449,7 @@ class PaseoAranjuezCoreService {
           },
         })
       }
+      return version
     })
 
     return this.getCampaignById(campaign_id, nextVersion)
@@ -642,39 +652,26 @@ class PaseoAranjuezCoreService {
     if (!versions.length) {
       return { found: false, status: 'NOT_FOUND', message: 'Campaña no registrada.' }
     }
-    const latest = versions[0]
-    const referenceDate = cleanDate ? parseDate(cleanDate) : new Date()
-    const fechaInicio = parseDate(latest.fecha_inicio)
-    const fechaFin = parseDate(latest.fecha_fin)
-
+    const latest = versions.find((version) => version.estado !== 'EN_PREPARACION') || versions[0]
     const activeDate = cleanDate || localDateInBolivia(new Date())
-    const endDate = toISODate(fechaFin)
-    if (latest.estado === 'VENCIDA' || (endDate && endDate < activeDate)) {
-      return {
-        found: true,
-        status: 'EXPIRED',
-        campaign: { ...latest, estado: 'VENCIDA' },
-        showPromotionalMedia: false,
-        message: 'Esta promoción de Paseo Aranjuez ha finalizado. Consulte las promociones vigentes del local.',
-      }
+    const unavailable = (status, message) => ({
+      found: true,
+      status,
+      campaign: {
+        campaign_id: cleanCampaignId,
+        estado: status === 'EXPIRED' ? 'VENCIDA' : latest.estado,
+      },
+      showPromotionalMedia: false,
+      message,
+    })
+    if (latest.estado === 'VENCIDA' || (latest.estado === 'PUBLICADA' && latest.fecha_fin < activeDate)) {
+      return unavailable('EXPIRED', 'Esta promoción de Paseo Aranjuez ha finalizado. Consulte las promociones vigentes del local.')
     }
     if (latest.estado !== 'PUBLICADA') {
-      return {
-        found: true,
-        status: 'NOT_PUBLISHED',
-        campaign: latest,
-        showPromotionalMedia: false,
-        message: 'La campaña aún no se encuentra publicada.',
-      }
+      return unavailable('NOT_PUBLISHED', 'La campaña no se encuentra publicada.')
     }
-    if (fechaInicio && toISODate(fechaInicio) > activeDate) {
-      return {
-        found: true,
-        status: 'NOT_STARTED',
-        campaign: latest,
-        showPromotionalMedia: false,
-        message: 'La campaña todavía no ha comenzado. Consulta nuevamente en su fecha de inicio.',
-      }
+    if (latest.fecha_inicio > activeDate) {
+      return unavailable('NOT_STARTED', 'La campaña todavía no ha comenzado. Consulta nuevamente en su fecha de inicio.')
     }
 
     const imageTargetData = latest.targets.map((target) => {
@@ -841,19 +838,27 @@ class PaseoAranjuezCoreService {
    * Calcula los 7 indicadores operativos (Tabla 2.7), informando denominador y
    * devolviendo 'No calculable (N/C)' cuando el denominador es 0.
    */
-  async computeCampaignMetrics(campaignId, campaignVersion = null, { from = null, to = null } = {}) {
+  async computeCampaignMetrics(campaignId, campaignVersion = null, { from = null, to = null, targets = null } = {}) {
     const where = { campaignId }
     if (campaignVersion !== null) where.campaignVersion = campaignVersion
     if (from || to) where.clientTime = utcBoundsForBoliviaDates(from, to)
-    const eventos = await this.prisma.evento.findMany({ where, orderBy: { clientTime: 'asc' } })
+    const eventos = await this.prisma.evento.findMany({ where, orderBy: [{ clientTime: 'asc' }, { eventId: 'asc' }] })
     const events = eventos.map(serializeEvent)
-    return computeMetricsFromEvents(campaignId, campaignVersion, events)
+    const result = computeMetricsFromEvents(campaignId, campaignVersion, events)
+    if (campaignVersion !== null) {
+      const campaignTargets = targets ?? await this.prisma.imagenObjetivo.findMany({
+        where: { campana: { campaignId, version: campaignVersion } },
+        orderBy: { id: 'asc' },
+      })
+      result.byTarget = computeTargetReports(campaignId, campaignVersion, events, campaignTargets)
+    }
+    return result
   }
 
   async listReports({ latestOnly = true, from = null, to = null } = {}) {
     const campanas = await this.prisma.campana.findMany({
       orderBy: [{ campaignId: 'asc' }, { version: 'desc' }],
-      include: { local: true },
+      include: { local: true, imagenes: { orderBy: { id: 'asc' } } },
     })
     const seen = new Set()
     const selected = latestOnly
@@ -866,7 +871,7 @@ class PaseoAranjuezCoreService {
 
     const reports = []
     for (const c of selected) {
-      const metrics = await this.computeCampaignMetrics(c.campaignId, c.version, { from, to })
+      const metrics = await this.computeCampaignMetrics(c.campaignId, c.version, { from, to, targets: c.imagenes })
       reports.push({
         campaignId: c.campaignId,
         title: c.nombre,
@@ -883,53 +888,67 @@ class PaseoAranjuezCoreService {
         errors: metrics.indicators.tasaErrorDeSesion.numerator,
         uniqueEventsCount: metrics.uniqueEventsCount,
         metrics: metrics.indicators,
+        byTarget: metrics.byTarget,
       })
     }
     return reports
   }
 
-  async updateCampaignStatus(campaignId, estado, userRole = 'DIRECCION_MARKETING') {
+  async updateCampaignStatus(campaignId, estado, userRole = 'DIRECCION_MARKETING', expectedVersion = null) {
     this.authorizeAdminOperation(userRole, 'updateCampaignStatus')
     validateCampaignIdParam(campaignId)
     if (!CAMPAIGN_STATES.includes(estado)) {
-      const err = new Error(`El estado '${estado}' no es válido. Usa EN_PREPARACION, PUBLICADA, ARCHIVADA o VENCIDA.`)
+      const err = new Error(`El estado '${estado}' no es válido. Usa EN_PREPARACION, PUBLICADA o ARCHIVADA.`)
       err.statusCode = 400
       throw err
     }
 
-    const latest = await this.prisma.campana.findFirst({
-      where: { campaignId },
-      orderBy: { version: 'desc' },
-      include: { imagenes: true, contenidos: true },
-    })
-    if (!latest) {
-      const err = new Error(`La campaña '${campaignId}' no existe.`)
-      err.statusCode = 404
-      throw err
-    }
-
-    if (estado === 'PUBLICADA') {
-      if (toISODate(latest.fechaFin) < localDateInBolivia(new Date())) {
-        throw new Error('No se puede publicar una campaña cuya fecha de vigencia ya ha vencido (Sección 2.11.1).')
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const latest = await tx.campana.findFirst({
+        where: { campaignId },
+        orderBy: { version: 'desc' },
+        include: { imagenes: true, contenidos: true },
+      })
+      if (!latest) {
+        const err = new Error(`La campaña '${campaignId}' no existe.`)
+        err.statusCode = 404
+        throw err
       }
-      if (!latest.imagenes.length) {
-        throw new Error('No se puede publicar una campaña sin su Imagen Objetivo.')
+      if (expectedVersion !== null && expectedVersion !== latest.version) {
+        const err = new Error('Hay una versión más reciente. Actualiza la lista antes de cambiar el estado.')
+        err.statusCode = 409
+        throw err
       }
-      if (!latest.contenidos.length) {
-        throw new Error('No se puede publicar una campaña sin contenido.')
-      }
-      for (const target of latest.imagenes) {
-        assertTargetAssets({ nombre_tecnico: target.nombreTecnico, image_path: target.imagePath })
-        assertQrMatchesCampaign({ qr_access_url: target.qrAccessUrl }, campaignId)
-        if (!latest.contenidos.some((item) => item.imagenObjetivoId === target.id)) {
-          throw new Error(`El afiche '${target.nombreTecnico}' no tiene contenido asociado.`)
+      if (estado === 'PUBLICADA') {
+        if (toISODate(latest.fechaFin) < localDateInBolivia(new Date())) {
+          throw new Error('No se puede publicar una campaña cuya fecha de vigencia ya ha vencido (Sección 2.11.1).')
+        }
+        if (!latest.imagenes.length) {
+          throw new Error('No se puede publicar una campaña sin su Imagen Objetivo.')
+        }
+        for (const target of latest.imagenes) {
+          assertTargetAssets({ nombre_tecnico: target.nombreTecnico, image_path: target.imagePath })
+          assertQrMatchesCampaign({ qr_access_url: target.qrAccessUrl }, campaignId)
+          const content = latest.contenidos.find((item) => item.imagenObjetivoId === target.id)
+          if (!content?.mediaUrl || !content.condicionesTexto.trim()) {
+            throw new Error(`El afiche '${target.nombreTecnico}' requiere contenido y condiciones para publicarse.`)
+          }
+          assertMediaAsset(content.mediaUrl)
         }
       }
-      for (const item of latest.contenidos) assertMediaAsset(item.mediaUrl)
-    }
-
-    await this.prisma.campana.update({ where: { id: latest.id }, data: { estado } })
-    return this.getCampaignById(campaignId, latest.version)
+      if (estado === 'EN_PREPARACION' && latest.estado !== 'EN_PREPARACION') {
+        await tx.campana.updateMany({
+          where: { campaignId, version: { lt: latest.version }, estado: { in: ['PUBLICADA', 'VENCIDA'] } },
+          data: { estado: 'ARCHIVADA' },
+        })
+      }
+      return tx.campana.update({
+        where: { id: latest.id },
+        data: { estado },
+        include: { local: true, imagenes: true, contenidos: true },
+      })
+    })
+    return serializeCampaign(updated)
   }
 
   async updateCampaignContent(campaignId, content = {}, userRole = 'DIRECCION_MARKETING') {
@@ -957,11 +976,11 @@ class PaseoAranjuezCoreService {
           version: nextVersion,
           localId: latest.localId,
           nombre: latest.nombre,
-          estado: latest.estado,
+          estado: 'EN_PREPARACION',
           fechaInicio: latest.fechaInicio,
           fechaFin: latest.fechaFin,
           creadoPor: latest.creadoPor,
-          aprobadoPor: latest.aprobadoPor,
+          aprobadoPor: null,
         },
       })
 
@@ -1100,7 +1119,27 @@ function serializeCampaign(c) {
 
 /* ==================== MÉTRICAS (Tabla 2.7) ==================== */
 
-function computeMetricsFromEvents(campaignId, campaignVersion, events) {
+function computeTargetReports(campaignId, campaignVersion, events, targets) {
+  const groups = new Map(targets.map((target) => [target.targetId, { target, events: [] }]))
+  for (const event of events) {
+    const group = groups.get(event.target_id || event.payload?.targetId)
+    if (group && (event.target_version == null || event.target_version === group.target.version)) {
+      group.events.push(event)
+    }
+  }
+  return Array.from(groups.values(), ({ target, events: targetEvents }) => {
+    const report = computeMetricsFromEvents(campaignId, campaignVersion, targetEvents, { includeRecovered: true })
+    return {
+      targetId: target.targetId,
+      targetVersion: target.version,
+      name: target.nombreTecnico,
+      metrics: report.indicators,
+      uniqueEventsCount: report.uniqueEventsCount,
+    }
+  })
+}
+
+function computeMetricsFromEvents(campaignId, campaignVersion, events, { includeRecovered = false } = {}) {
   const sessionsMap = new Map()
   for (const ev of events) {
     if (!sessionsMap.has(ev.session_id)) sessionsMap.set(ev.session_id, [])
@@ -1123,14 +1162,13 @@ function computeMetricsFromEvents(campaignId, campaignVersion, events) {
 
     if (types.has('CAMERA_READY') || types.has('SCANNING_STARTED')) sessionsWithCameraAndScan += 1
 
-    const foundEvents = sessionEvents.filter((e) => e.event_type === 'TARGET_FOUND')
+    const foundEvents = sessionEvents.filter((e) =>
+      e.event_type === 'TARGET_FOUND' || (includeRecovered && e.event_type === 'TARGET_RECOVERED')
+    )
     if (foundEvents.length > 0) {
       sessionsWithRecognition += 1
-      const first = foundEvents[0]
-      const latency = first.payload && typeof first.payload.timeToRecognitionMs === 'number'
-        ? first.payload.timeToRecognitionMs
-        : null
-      if (latency !== null) recognitionLatenciesMs.push(latency)
+      const latency = foundEvents[0].payload?.timeToRecognitionMs
+      if (Number.isFinite(latency)) recognitionLatenciesMs.push(latency)
     }
 
     if (types.has('CONTENT_VIEWED')) sessionsWithContentShown += 1
