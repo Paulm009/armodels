@@ -18,6 +18,7 @@ const ROLE_CAPABILITIES = {
     'updateLocal',
     'saveCampaign',
     'updateCampaignContent',
+    'storeMedia',
   ]),
   PRODUCCION_DISENO: new Set([
     ...BASE_READ,

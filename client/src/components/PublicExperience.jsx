@@ -49,6 +49,21 @@ export default function PublicExperience({ campaignId, accessMechanism = 'DIRECT
   const target = campaign?.targets?.[0]
   const isActive = data.status === 'ACTIVE' && data.showPromotionalMedia
 
+  if (!isActive) {
+    return (
+      <main className="min-h-screen flex items-center justify-center bg-[#f8f7f3] p-4">
+        <div className="card max-w-md w-full space-y-3 p-6 text-center">
+          <h1 className="font-display font-extrabold text-xl text-[#18241e]">
+            {data.status === 'EXPIRED' ? 'Promoción finalizada' : 'Promoción no disponible'}
+          </h1>
+          <p className="text-sm text-[#4a5750]">
+            {data.message || 'Esta promoción no está disponible para la experiencia AR.'}
+          </p>
+        </div>
+      </main>
+    )
+  }
+
   return (
     <div className="min-h-screen bg-[#f8f7f3] p-4 sm:p-8">
       <div className="max-w-2xl mx-auto space-y-5">
@@ -79,15 +94,9 @@ export default function PublicExperience({ campaignId, accessMechanism = 'DIRECT
               )}
             </div>
 
-            {isActive ? (
-              <button onClick={() => setWebar(true)} className="btn-primary w-full py-3 rounded-xl text-sm font-bold">
-                Iniciar experiencia AR
-              </button>
-            ) : (
-              <div className="rounded-xl bg-[#fff4e0] text-[#8a5a00] p-3 text-sm">
-                {data.message || 'Esta promoción ya no está disponible para la experiencia AR.'}
-              </div>
-            )}
+            <button onClick={() => setWebar(true)} className="btn-primary w-full py-3 rounded-xl text-sm font-bold">
+              Iniciar experiencia AR
+            </button>
 
             {content?.cta_secundaria_url && (
               <a

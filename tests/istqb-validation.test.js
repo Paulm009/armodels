@@ -289,6 +289,8 @@ async function runValidationSuite(runtime) {
     const visitorLookup = await service.getActiveCampaignForVisitor('CMP-ACTIVA-01', '2027-02-01')
     assert.strictEqual(visitorLookup.status, 'EXPIRED')
     assert.strictEqual(visitorLookup.showPromotionalMedia, false)
+    assert.deepStrictEqual(visitorLookup.campaign, { campaign_id: 'CMP-ACTIVA-01', estado: 'VENCIDA' })
+    assert.strictEqual(visitorLookup.imageTargetData, undefined)
   })
 
   // PRUEBA 9 (Sección 2.10.1): hash y verificación de contraseñas administrativas
@@ -421,9 +423,10 @@ async function runValidationSuite(runtime) {
   })
 
   // PRUEBA 19: RBAC - Producción gestiona assets, Community no
-  await recordTest('TC-19', 'Permitir image targets y medios solo a Producción y Diseño', async () => {
+  await recordTest('TC-19', 'Permitir afiches a Producción y Diseño y medios a Producción y Marketing', async () => {
     assert.strictEqual(service.authorizeAdminOperation('PRODUCCION_DISENO', 'createImageTarget'), true)
     assert.strictEqual(service.authorizeAdminOperation('PRODUCCION_DISENO', 'storeMedia'), true)
+    assert.strictEqual(service.authorizeAdminOperation('DIRECCION_MARKETING', 'storeMedia'), true)
     assert.throws(
       () => service.authorizeAdminOperation('COMMUNITY_MANAGER', 'storeMedia'),
       /Acceso denegado \(403\)/
@@ -718,6 +721,147 @@ async function runValidationSuite(runtime) {
     assert.ok(old.blockers.some((blocker) => blocker.code === 'ANDROID_TOO_OLD'))
     assert.strictEqual(supported.androidVersion.major, 10)
     assert.ok(!supported.blockers.some((blocker) => blocker.code === 'ANDROID_TOO_OLD'))
+  })
+
+  const editableCampaign = baseCampaign({
+    campaign_id: 'CMP-VERSION-PUBLICA',
+    estado: 'PUBLICADA',
+    fecha_inicio: yesterdayISO,
+    target: { target_id: 'TGT-VERSION-PUBLICA', nombre_tecnico: 'cafe_altura', image_path: '/image-targets/cafe_altura_luminance.png' },
+    content: { media_url: '/media/promo_cafe_altura.png', titulo_promocion: 'Promoción original', condiciones_texto: 'Condiciones originales.' },
+  })
+
+  await recordTest('TC-34', 'Mantener la publicación al editar un borrador hasta que Gerencia lo publique', async () => {
+    const id = editableCampaign.campaign_id
+    await service.saveCampaign(editableCampaign, 'GERENCIA', yesterdayISO)
+    await service.saveCampaign({ ...editableCampaign, estado: 'EN_PREPARACION' }, 'DIRECCION_MARKETING')
+    assert.strictEqual((await service.getActiveCampaignForVisitor(id)).campaign.version, 1)
+    const draft = await service.updateCampaignContent(id, { titulo_promocion: 'Promoción revisada' }, 'DIRECCION_MARKETING')
+    assert.strictEqual(draft.estado, 'EN_PREPARACION')
+    const original = await service.getActiveCampaignForVisitor(id)
+    assert.strictEqual(original.status, 'ACTIVE')
+    assert.strictEqual(original.campaign.version, 1)
+    assert.strictEqual(original.campaign.content.titulo_promocion, 'Promoción original')
+    await assert.rejects(() => service.updateCampaignStatus(id, 'PUBLICADA', 'DIRECCION_MARKETING'), { statusCode: 403 })
+    await assert.rejects(() => service.updateCampaignStatus(id, 'PUBLICADA', 'GERENCIA', 2), { statusCode: 409 })
+    await service.updateCampaignStatus(id, 'PUBLICADA', 'GERENCIA', 3)
+    const published = await service.getActiveCampaignForVisitor(id)
+    assert.strictEqual(published.campaign.version, 3)
+    assert.strictEqual(published.campaign.content.titulo_promocion, 'Promoción revisada')
+    await service.updateCampaignStatus(id, 'EN_PREPARACION', 'GERENCIA', 3)
+    assert.strictEqual((await service.getCampaignById(id, 1)).estado, 'ARCHIVADA')
+    assert.strictEqual((await service.getActiveCampaignForVisitor(id)).status, 'NOT_PUBLISHED')
+    await service.updateCampaignStatus(id, 'PUBLICADA', 'GERENCIA', 3)
+    await service.updateCampaignStatus(id, 'ARCHIVADA', 'GERENCIA')
+    assert.strictEqual((await service.getActiveCampaignForVisitor(id)).status, 'NOT_PUBLISHED')
+  })
+
+  await recordTest('TC-35', 'Editar una campaña iniciada conservando su fecha original', async () => {
+    const edited = await service.saveCampaign({
+      ...editableCampaign, estado: 'EN_PREPARACION', nombre: 'Cambios de campaña vigente',
+    }, 'DIRECCION_MARKETING')
+    assert.strictEqual(edited.fecha_inicio, yesterdayISO)
+    assert.strictEqual(edited.version, 4)
+    await assert.rejects(() => service.saveCampaign({
+      ...editableCampaign, estado: 'EN_PREPARACION', fecha_inicio: boliviaDateOffset(-2),
+    }, 'DIRECCION_MARKETING'), /anterior a hoy/i)
+    await assert.rejects(() => service.saveCampaign({
+      ...editableCampaign, estado: 'ARCHIVADA',
+    }, 'DIRECCION_MARKETING'), { statusCode: 403 })
+    assert.strictEqual((await service.getActiveCampaignForVisitor(editableCampaign.campaign_id)).status, 'NOT_PUBLISHED')
+  })
+
+  await recordTest('TC-36', 'Entregar solo aviso y estado cuando una campaña no está disponible', async () => {
+    const unpublishedId = 'CMP-PRIVADA'
+    await service.saveCampaign({
+      ...editableCampaign, campaign_id: unpublishedId, estado: 'EN_PREPARACION', fecha_inicio: tomorrowISO,
+      target: { ...editableCampaign.target, target_id: 'TGT-PRIVADA' },
+    }, 'DIRECCION_MARKETING')
+    const draft = await service.getActiveCampaignForVisitor(unpublishedId)
+    assert.strictEqual(draft.status, 'NOT_PUBLISHED')
+    assert.deepStrictEqual(draft.campaign, { campaign_id: unpublishedId, estado: 'EN_PREPARACION' })
+    await service.updateCampaignStatus(unpublishedId, 'PUBLICADA', 'GERENCIA')
+    const future = await service.getActiveCampaignForVisitor(unpublishedId)
+    assert.strictEqual(future.status, 'NOT_STARTED')
+    assert.deepStrictEqual(future.campaign, { campaign_id: unpublishedId, estado: 'PUBLICADA' })
+    assert.strictEqual(future.publicUrl, undefined)
+  })
+
+  await recordTest('TC-37', 'Comparar afiches de la misma campaña por versión y período', async () => {
+    const campaignId = 'CMP-MULTI-AFICHE'
+    const events = [
+      ['A', 'TARGET_FOUND', 'TGT-MULTI-1', 1, { timeToRecognitionMs: 1200 }],
+      ['B', 'TARGET_RECOVERED', 'TGT-MULTI-2', 1, {}],
+      ['C', 'TRACKING_INTERVAL_CLOSED', 'TGT-MULTI-1', 1, { intervalMs: 7200 }],
+      ['D', 'CTA_CLICK', 'TGT-MULTI-2', null, {}],
+      ['E', 'SESSION_ERROR', null, null, {}],
+      ['F', 'CTA_CLICK', 'TGT-MULTI-1', 2, {}],
+    ]
+    for (const [id, event_type, target_id, target_version, payload] of events) {
+      await service.ingestEvent({
+        event_id: `EO7-${id}`, session_id: 'EO7-S', campaign_id: campaignId, campaign_version: 1,
+        event_type, target_id, target_version, payload, client_time: '2026-11-15T15:00:00Z',
+      })
+    }
+    const period = { from: '2026-11-15', to: '2026-11-15' }
+    const report = await service.computeCampaignMetrics(campaignId, 1, period)
+    const first = report.byTarget.find((row) => row.targetId === 'TGT-MULTI-1')
+    const second = report.byTarget.find((row) => row.targetId === 'TGT-MULTI-2')
+    assert.strictEqual(first.metrics.seguimientoVisibleSegundos.valueSec, 7.2)
+    assert.strictEqual(first.metrics.sesionesConCTA.numerator, 0)
+    assert.strictEqual(second.metrics.sesionesConReconocimiento.value, 1)
+    assert.strictEqual(second.metrics.sesionesConCTA.numerator, 1)
+    assert.strictEqual(first.uniqueEventsCount + second.uniqueEventsCount, 4)
+    assert.strictEqual(report.uniqueEventsCount, 6)
+    const emptyPeriod = await service.computeCampaignMetrics(campaignId, 1, { from: '2026-11-16' })
+    assert.strictEqual(emptyPeriod.byTarget.length, 2)
+    assert.ok(emptyPeriod.byTarget.every((row) => row.uniqueEventsCount === 0))
+    const rows = await service.listReports({ latestOnly: false, ...period })
+    assert.deepStrictEqual(rows.find((row) => row.campaignId === campaignId && row.version === 1).byTarget, report.byTarget)
+    assert.ok(rows.find((row) => row.campaignId === campaignId && row.version === 2).byTarget.every((row) => row.uniqueEventsCount === 0))
+  })
+
+  await recordTest('TC-38', 'Atribuir reconocimiento y seguimiento al afiche correcto al cambiar de objetivo', () => {
+    const filename = path.join(__dirname, '..', 'client', 'src', 'webar', 'WebARController.js')
+    const source = fs.readFileSync(filename, 'utf8')
+      .replace(/^import .*$/gm, '')
+      .replaceAll('export ', '')
+      .replace(/^const APP_VERSION = .*$/m, "const APP_VERSION = '1.0.0'")
+      + '\nglobalThis.Controller = WebARController;'
+    let now = 1000
+    const context = { document: { visibilityState: 'visible' }, performance: { now: () => now } }
+    vm.runInNewContext(source, context, { filename })
+    const controller = Object.create(context.Controller.prototype)
+    const events = []
+    Object.assign(controller, {
+      targetMap: new Map([
+        ['A', { name: 'A', targetId: 'TGT-A', targetVersion: 1 }],
+        ['B', { name: 'B', targetId: 'TGT-B', targetVersion: 1 }],
+      ]),
+      campaign: { estado: 'PUBLICADA' },
+      activeIntervalStartMs: null,
+      visibleTrackingTotalMs: 0,
+      scanningStartMs: 500,
+      recognizedTargets: new Set(),
+      applyPose() {},
+      setState() {},
+      async setActiveContent() {},
+      recordEvent(type, payload) {
+        events.push({ type, target: this.activeTargetMeta?.targetId, intervalMs: payload.intervalMs })
+      },
+    })
+    controller.handleImageFound({ name: 'desconocida' })
+    assert.deepStrictEqual(events, [])
+    controller.handleImageFound({ name: 'A' })
+    now = 1900
+    controller.handleImageFound({ name: 'B' })
+    controller.handleImageLost({ name: 'A' })
+    assert.equal(controller.isTargetCurrentlyTracked, true)
+    assert.deepStrictEqual(events.filter((event) => event.type === 'TARGET_FOUND').map((event) => event.target), ['TGT-A', 'TGT-B'])
+    assert.deepStrictEqual(events.find((event) => event.type === 'TRACKING_INTERVAL_CLOSED'), {
+      type: 'TRACKING_INTERVAL_CLOSED', target: 'TGT-A', intervalMs: 900,
+    })
+    assert.deepStrictEqual(events.filter((event) => event.type === 'CONTENT_VIEWED').map((event) => event.target), ['TGT-A', 'TGT-B'])
   })
 
   console.log(`\nResumen ISTQB: ${results.filter((r) => r.status === 'PASSED').length}/${results.length} pruebas superadas.`)

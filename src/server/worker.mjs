@@ -140,7 +140,8 @@ api.post('/auth/logout', (c) => {
 })
 
 api.get('/public/campaigns/:campaignId', async (c) => {
-  const result = await service(c).getActiveCampaignForVisitor(campaignId(c), c.req.query('date'))
+  const result = await service(c).getActiveCampaignForVisitor(campaignId(c))
+  c.header('Cache-Control', 'no-store')
   return c.json(result, result.found ? 200 : 404)
 })
 api.get('/public/campaigns/:campaignId/qr', async (c) => {
@@ -191,8 +192,13 @@ api.put('/admin/locales/:id', ...write('updateLocal', async (c) => service(c).up
 api.get('/admin/campaigns', permit('viewCampaigns'), async (c) =>
   c.json(await service(c).listCampaigns({ latestOnly: !allVersions(c) })))
 api.post('/admin/campaigns', ...write('saveCampaign', async (c) => service(c).saveCampaign(await data(c), userRole(c)), 201))
-api.patch('/admin/campaigns/:campaignId/status', ...write('updateCampaignStatus', async (c) =>
-  service(c).updateCampaignStatus(campaignId(c), (await data(c)).estado, userRole(c))))
+api.patch('/admin/campaigns/:campaignId/status', ...write('updateCampaignStatus', async (c) => {
+  const { estado, version = null } = await data(c)
+  if (version !== null && (!Number.isInteger(version) || version < 1)) {
+    throw Object.assign(new Error('La versión debe ser un número entero positivo.'), { statusCode: 400 })
+  }
+  return service(c).updateCampaignStatus(campaignId(c), estado, userRole(c), version)
+}))
 api.get('/admin/campaigns/:campaignId/nfc-link', permit('writeNfcTag'), async (c) => {
   const campaign = await service(c).getCampaignById(campaignId(c))
   if (!campaign) return error(c, 'La campaña no existe.', 404)

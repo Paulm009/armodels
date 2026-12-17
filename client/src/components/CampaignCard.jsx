@@ -15,7 +15,7 @@ export default function CampaignCard({ campaign, capabilities = [], onEdit, onTe
     setBusy(true)
     setError(null)
     try {
-      await api.updateCampaignStatus(campaign.campaign_id, estado)
+      await api.updateCampaignStatus(campaign.campaign_id, estado, campaign.version)
       if (onChanged) onChanged()
     } catch (err) {
       setError(err.message)
@@ -82,7 +82,7 @@ export default function CampaignCard({ campaign, capabilities = [], onEdit, onTe
             Publicar
           </button>
         )}
-        {canChangeStatus && campaign.estado === 'PUBLICADA' && (
+        {canChangeStatus && campaign.estado !== 'ARCHIVADA' && (
           <button
             onClick={() => changeStatus('ARCHIVADA')}
             disabled={busy}

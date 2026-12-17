@@ -148,10 +148,21 @@ class D1Repository {
   }
 
   async updateCampaignStatus(campaign, estado) {
-    const change = await this.statement(`
+    const update = this.statement(`
       UPDATE campanas SET estado = ? WHERE id = ? AND estado = ?
         AND version = (SELECT MAX(version) FROM campanas WHERE campaign_id = ?)
-    `, [estado, campaign.id, campaign.estado, campaign.campaignId]).run()
+    `, [estado, campaign.id, campaign.estado, campaign.campaignId])
+    const queries = []
+    if (estado === 'EN_PREPARACION' && campaign.estado !== 'EN_PREPARACION') {
+      queries.push(this.statement(`
+        UPDATE campanas SET estado = 'ARCHIVADA'
+          WHERE campaign_id = ? AND version < ? AND estado IN ('PUBLICADA', 'VENCIDA')
+            AND EXISTS (SELECT 1 FROM campanas current WHERE current.id = ? AND current.estado = ?
+              AND current.version = (SELECT MAX(version) FROM campanas WHERE campaign_id = ?))
+      `, [campaign.campaignId, campaign.version, campaign.id, campaign.estado, campaign.campaignId]))
+    }
+    const changes = await this.db.batch([...queries, update])
+    const change = changes.at(-1)
     if (!change.meta.changes) throw Object.assign(new Error('La campaña cambió. Vuelve a cargarla.'), { statusCode: 409 })
   }
 

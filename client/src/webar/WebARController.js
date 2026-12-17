@@ -61,13 +61,12 @@ export class WebARController {
     this.currentTargetName = null
     this.currentContentId = null
     this.activeTargetMeta = null
-    this.hasInitialRecognition = false
+    this.recognizedTargets = new Set()
     this.isTargetCurrentlyTracked = false
     this.activeIntervalStartMs = null
     this.visibleTrackingTotalMs = 0
     this.lossCount = 0
     this.scanningStartMs = null
-    this.firstRecognitionLatencyMs = null
     this.scanningEventSent = false
 
     this.scene = null
@@ -476,11 +475,10 @@ export class WebARController {
 
   handleImageFound(detail = {}) {
     const name = detail.name || this.currentTargetName
-    const target = this.targetMap.get(name) || Array.from(this.targetMap.values())[0] || {
-      name,
-      targetId: name,
-      content: this.primaryContent,
-      properties: {},
+    const target = this.targetMap.get(name)
+    if (!target) return
+    if (this.currentTargetName && this.currentTargetName !== name) {
+      this.closeActiveTrackingInterval('TARGET_CHANGED')
     }
 
     this.isTargetCurrentlyTracked = true
@@ -514,15 +512,15 @@ export class WebARController {
       this.activeIntervalStartMs = performance.now()
     }
 
-    if (!this.hasInitialRecognition) {
-      this.hasInitialRecognition = true
-      if (this.scanningStartMs !== null) {
-        this.firstRecognitionLatencyMs = Math.round(performance.now() - this.scanningStartMs)
-      }
+    if (!this.recognizedTargets.has(target.targetId)) {
+      this.recognizedTargets.add(target.targetId)
+      const timeToRecognitionMs = this.scanningStartMs === null
+        ? null
+        : Math.round(performance.now() - this.scanningStartMs)
       this.recordEvent('TARGET_FOUND', {
         targetId: target.targetId,
         targetName: target.name,
-        timeToRecognitionMs: this.firstRecognitionLatencyMs,
+        timeToRecognitionMs,
       })
       this.recordEvent('CONTENT_VIEWED', { targetId: target.targetId, targetName: target.name })
     } else {
@@ -545,6 +543,7 @@ export class WebARController {
   }
 
   handleImageLost(detail = {}) {
+    if (!this.isTargetCurrentlyTracked || (detail.name && detail.name !== this.currentTargetName)) return
     this.isTargetCurrentlyTracked = false
     this.closeActiveTrackingInterval('IMAGE_LOST')
     this.lossCount += 1
