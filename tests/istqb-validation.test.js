@@ -872,6 +872,31 @@ async function runValidationSuite(runtime) {
     assert.deepStrictEqual(events.filter((event) => event.type === 'CONTENT_VIEWED').map((event) => event.target), ['TGT-A', 'TGT-B'])
   })
 
+  await recordTest('TC-39', 'Producción configura afiches y contenido de campañas existentes y conserva la publicación de Gerencia', async () => {
+    const role = 'PRODUCCION_DISENO'
+    assert.strictEqual(service.authorizeAdminOperation(role, 'configureCampaignAssets'), true)
+    const existing = await service.getCampaignById('CMP-MULTI-AFICHE')
+    const input = {
+      ...existing,
+      estado: 'EN_PREPARACION',
+      contents: existing.contents.map((content) => ({ ...content, cta_secundaria_url: 'https://www.paseoaranjuez.com/' })),
+    }
+    const draft = await service.saveCampaign(input, role, '2026-11-10')
+    assert.strictEqual(draft.version, existing.version + 1)
+    assert.strictEqual(draft.estado, 'EN_PREPARACION')
+    assert.strictEqual(draft.targets.length, 2)
+    assert.strictEqual(draft.contents.length, 2)
+    for (const target of draft.targets) {
+      const content = draft.contents.find((item) => item.imagen_objetivo_id === target.id)
+      assert.ok(content?.media_url)
+    }
+    const publicCampaign = await service.getActiveCampaignForVisitor(existing.campaign_id, '2026-11-15')
+    assert.strictEqual(publicCampaign.campaign.version, 1)
+    await assert.rejects(() => service.saveCampaign(baseCampaign({ campaign_id: 'CMP-PRODUCCION-NUEVA' }), role), { statusCode: 403 })
+    await assert.rejects(() => service.saveCampaign({ ...input, estado: 'PUBLICADA' }, role, '2026-11-10'), { statusCode: 403 })
+    await assert.rejects(() => service.updateCampaignStatus(existing.campaign_id, 'PUBLICADA', role), { statusCode: 403 })
+  })
+
   console.log(`\nResumen ISTQB: ${results.filter((r) => r.status === 'PASSED').length}/${results.length} pruebas superadas.`)
 }
 

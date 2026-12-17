@@ -191,7 +191,7 @@ api.post('/admin/locales', ...write('registerLocal', async (c) => service(c).reg
 api.put('/admin/locales/:id', ...write('updateLocal', async (c) => service(c).updateLocal(c.req.param('id'), await data(c), userRole(c))))
 api.get('/admin/campaigns', permit('viewCampaigns'), async (c) =>
   c.json(await service(c).listCampaigns({ latestOnly: !allVersions(c) })))
-api.post('/admin/campaigns', ...write('saveCampaign', async (c) => service(c).saveCampaign(await data(c), userRole(c)), 201))
+api.post('/admin/campaigns', ...write('updateCampaignContent', async (c) => service(c).saveCampaign(await data(c), userRole(c)), 201))
 api.patch('/admin/campaigns/:campaignId/status', ...write('updateCampaignStatus', async (c) => {
   const { estado, version = null } = await data(c)
   if (version !== null && (!Number.isInteger(version) || version < 1)) {

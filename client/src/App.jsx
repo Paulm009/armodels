@@ -16,7 +16,7 @@ import PosterModal from './components/PosterModal.jsx'
 import LoginScreen from './components/LoginScreen.jsx'
 import PublicExperience from './components/PublicExperience.jsx'
 import { api } from './api.js'
-import { canCreateCampaign, hasCapability } from './permissions.js'
+import { canCreateCampaign, canEditCampaign, hasCapability } from './permissions.js'
 
 const VIEW_TITLES = {
   overview: 'Vista general',
@@ -160,7 +160,7 @@ export default function App() {
   }
 
   const openEditCampaign = (campaign) => {
-    if (!canCreateCampaign(capabilities)) {
+    if (!canEditCampaign(capabilities)) {
       showToast('Tu rol no puede editar campañas.')
       return
     }
@@ -261,7 +261,7 @@ export default function App() {
                   onEdit={openEditStore}
                 />
               )}
-              {view === 'assets' && <Assets capabilities={capabilities} showToast={showToast} />}
+              {view === 'assets' && <Assets campaigns={campaigns} capabilities={capabilities} onConfigure={openEditCampaign} />}
               {view === 'nfc' && <NfcProgrammer campaigns={campaigns} />}
               {view === 'reports' && <Reports reports={reports} capabilities={capabilities} onRefresh={refresh} />}
               {view === 'health' && <Health />}

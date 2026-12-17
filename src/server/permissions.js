@@ -24,6 +24,8 @@ const ROLE_CAPABILITIES = {
     ...BASE_READ,
     'createImageTarget',
     'storeMedia',
+    'configureCampaignAssets',
+    'updateCampaignContent',
   ]),
   COMMUNITY_MANAGER: new Set(BASE_READ),
   TECNOLOGIA_OPERACIONES: new Set([

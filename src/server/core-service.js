@@ -251,7 +251,8 @@ class PaseoAranjuezCoreService {
    * - No permite publicar sin imagen objetivo o sin contenido (Sección 2.6.5)
    */
   async saveCampaign(campaignInput, userRole = 'DIRECCION_MARKETING', referenceDateStr = null) {
-    this.authorizeAdminOperation(userRole, 'saveCampaign')
+    const canCreate = can(userRole, 'saveCampaign')
+    this.authorizeAdminOperation(userRole, canCreate ? 'saveCampaign' : 'configureCampaignAssets')
     const valid = validateCampaignInput(campaignInput, {
       enforceFutureStart: false,
       referenceDate: referenceDateStr ? parseDate(referenceDateStr) : null,
@@ -310,6 +311,11 @@ class PaseoAranjuezCoreService {
     }
 
     const latest = await this.getCampaignById(campaign_id)
+    if (!canCreate && !latest) {
+      const error = new Error('Selecciona una campaña existente para configurar sus afiches y contenido AR.')
+      error.statusCode = 403
+      throw error
+    }
     if (!referenceDateStr && fecha_inicio < referenceDate && fecha_inicio !== latest?.fecha_inicio) {
       const error = new Error('La fecha de inicio no puede ser anterior a hoy, salvo si conservas la fecha original de la campaña.')
       error.statusCode = 400
