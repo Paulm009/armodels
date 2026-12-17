@@ -39,6 +39,8 @@ const ROLE_CAPABILITIES = {
     'viewAllVersions',
     'updateCampaignStatus',
     'publishCampaign',
+    'deleteCampaign',
+    'deleteLocal',
   ]),
 }
 

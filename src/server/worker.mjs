@@ -112,7 +112,7 @@ api.use('*', async (c, next) => {
   c.set('security', security)
   c.set('assets', assets)
   c.set('service', new PaseoAranjuezCoreService(new D1Repository(c.env.DB), { assets, baseUrl: security.baseUrl }))
-  return cors({ origin: security.origins, credentials: true, allowMethods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'OPTIONS'] })(c, next)
+  return cors({ origin: security.origins, credentials: true, allowMethods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] })(c, next)
 })
 api.onError((err, c) => {
   if (err.statusCode) return error(c, err.message, err.statusCode)
@@ -189,9 +189,11 @@ api.use('/admin/*', requireAuth)
 api.get('/admin/locales', permit('viewLocales'), async (c) => c.json(await service(c).listLocales()))
 api.post('/admin/locales', ...write('registerLocal', async (c) => service(c).registerLocal(await data(c), userRole(c)), 201))
 api.put('/admin/locales/:id', ...write('updateLocal', async (c) => service(c).updateLocal(c.req.param('id'), await data(c), userRole(c))))
+api.delete('/admin/locales/:id', ...write('deleteLocal', async (c) => service(c).deleteLocal(c.req.param('id'), userRole(c))))
 api.get('/admin/campaigns', permit('viewCampaigns'), async (c) =>
   c.json(await service(c).listCampaigns({ latestOnly: !allVersions(c) })))
 api.post('/admin/campaigns', ...write('updateCampaignContent', async (c) => service(c).saveCampaign(await data(c), userRole(c)), 201))
+api.delete('/admin/campaigns/:campaignId', ...write('deleteCampaign', async (c) => service(c).deleteCampaign(campaignId(c), userRole(c))))
 api.patch('/admin/campaigns/:campaignId/status', ...write('updateCampaignStatus', async (c) => {
   const { estado, version = null } = await data(c)
   if (version !== null && (!Number.isInteger(version) || version < 1)) {

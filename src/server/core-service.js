@@ -231,6 +231,16 @@ class PaseoAranjuezCoreService {
     return this.repository.listStores()
   }
 
+  async deleteLocal(id, userRole) {
+    this.authorizeAdminOperation(userRole, 'deleteLocal')
+    return this.repository.deleteStore(id)
+  }
+
+  async deleteCampaign(campaignId, userRole) {
+    this.authorizeAdminOperation(userRole, 'deleteCampaign')
+    return this.repository.deleteCampaign(validateCampaignIdParam(campaignId))
+  }
+
   async updateLocal(id, data, userRole = 'DIRECCION_MARKETING') {
     this.authorizeAdminOperation(userRole, 'updateLocal')
     const clean = validateLocalInput({

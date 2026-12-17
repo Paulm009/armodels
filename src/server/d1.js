@@ -91,6 +91,28 @@ class D1Repository {
     return stores.map((store) => ({ ...row('stores', store), campanasCount: store.campaign_count }))
   }
 
+  async deleteStore(id) {
+    const deleted = await this.statement(`DELETE FROM locales WHERE id = ?
+      AND NOT EXISTS (SELECT 1 FROM campanas WHERE local_id = ?) RETURNING id`, [id, id]).first()
+    if (deleted) return { deleted: true, id }
+    if (await this.findStore(id)) {
+      throw Object.assign(new Error('El local tiene campañas asociadas. Elimina primero sus campañas para poder eliminarlo.'), { statusCode: 409 })
+    }
+    throw Object.assign(new Error('El local comercial no existe.'), { statusCode: 404 })
+  }
+
+  async deleteCampaign(campaignId) {
+    const results = await this.db.batch([
+      this.statement('DELETE FROM eventos WHERE campaign_id = ?', [campaignId]),
+      this.statement('DELETE FROM sesiones WHERE campaign_id = ?', [campaignId]),
+      this.statement('DELETE FROM campanas WHERE campaign_id = ?', [campaignId]),
+    ])
+    if (!results.at(-1).meta.changes) {
+      throw Object.assign(new Error('La campaña no existe.'), { statusCode: 404 })
+    }
+    return { deleted: true, campaign_id: campaignId }
+  }
+
   async campaigns({ campaignId = null, version = null, latestOnly = false } = {}) {
     const conditions = []
     const values = []

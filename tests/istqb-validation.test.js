@@ -897,6 +897,37 @@ async function runValidationSuite(runtime) {
     await assert.rejects(() => service.updateCampaignStatus(existing.campaign_id, 'PUBLICADA', role), { statusCode: 403 })
   })
 
+  await recordTest('TC-40', 'Eliminar una campaña completa y sus registros asociados con permisos de Marketing', async () => {
+    const id = 'CMP-MULTI-AFICHE'
+    const versions = await repository.campaigns({ campaignId: id })
+    const unrelated = await service.getCampaignById('CMP-ACTIVA-01')
+    await assert.rejects(() => service.deleteCampaign(id, 'PRODUCCION_DISENO'), { statusCode: 403 })
+    const result = await service.deleteCampaign(id, 'DIRECCION_MARKETING')
+    assert.strictEqual(result.deleted, true)
+    assert.deepStrictEqual(await service.listCampaignVersions(id), [])
+    assert.strictEqual((await service.getActiveCampaignForVisitor(id)).found, false)
+    assert.deepStrictEqual(await repository.events({ campaignId: id }), [])
+    assert.strictEqual((await repository.statement('SELECT COUNT(*) AS total FROM sesiones WHERE campaign_id = ?', [id]).first()).total, 0)
+    for (const campaign of versions) {
+      assert.strictEqual((await repository.statement('SELECT COUNT(*) AS total FROM imagenes_objetivo WHERE campana_id = ?', [campaign.id]).first()).total, 0)
+      assert.strictEqual((await repository.statement('SELECT COUNT(*) AS total FROM contenidos WHERE campana_id = ?', [campaign.id]).first()).total, 0)
+    }
+    assert.strictEqual((await service.getCampaignById('CMP-ACTIVA-01')).id, unrelated.id)
+    await assert.rejects(() => service.deleteCampaign(id, 'GERENCIA'), { statusCode: 404 })
+  })
+
+  await recordTest('TC-41', 'Eliminar locales sin campañas y proteger los locales que aún tienen campañas', async () => {
+    await assert.rejects(() => service.deleteLocal(localId, 'GERENCIA'), { statusCode: 409 })
+    assert.ok(await repository.findStore(localId))
+    const unused = await service.registerLocal({
+      nombre: 'Local temporal para eliminación', rubro: 'Servicios / Oficinas', ubicacion: 'Nivel 1', contacto_whatsapp: '+591 70000000',
+    }, 'DIRECCION_MARKETING')
+    await assert.rejects(() => service.deleteLocal(unused.id, 'COMMUNITY_MANAGER'), { statusCode: 403 })
+    assert.strictEqual((await service.deleteLocal(unused.id, 'GERENCIA')).deleted, true)
+    assert.strictEqual(await repository.findStore(unused.id), null)
+    await assert.rejects(() => service.deleteLocal(unused.id, 'DIRECCION_MARKETING'), { statusCode: 404 })
+  })
+
   console.log(`\nResumen ISTQB: ${results.filter((r) => r.status === 'PASSED').length}/${results.length} pruebas superadas.`)
 }
 

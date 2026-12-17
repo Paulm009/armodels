@@ -259,6 +259,7 @@ export default function App() {
                   capabilities={capabilities}
                   onNew={openNewStore}
                   onEdit={openEditStore}
+                  onChanged={refresh}
                 />
               )}
               {view === 'assets' && <Assets campaigns={campaigns} capabilities={capabilities} onConfigure={openEditCampaign} />}

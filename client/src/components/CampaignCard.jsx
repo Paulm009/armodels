@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { api } from '../api.js'
-import { canChangeCampaignStatus, canEditCampaign, canPublishCampaign } from '../permissions.js'
+import { canChangeCampaignStatus, canEditCampaign, canPublishCampaign, hasCapability } from '../permissions.js'
 import { statusLabel, statusClass, mediaTypeLabel, posterUrl } from '../lib.js'
 
 export default function CampaignCard({ campaign, capabilities = [], onEdit, onTest, onChanged }) {
@@ -10,6 +10,20 @@ export default function CampaignCard({ campaign, capabilities = [], onEdit, onTe
   const [error, setError] = useState(null)
   const canEdit = canEditCampaign(capabilities)
   const canChangeStatus = canChangeCampaignStatus(capabilities)
+
+  const deleteCampaign = async () => {
+    if (!window.confirm(`¿Eliminar la campaña «${campaign.nombre}»? Se eliminarán todas sus versiones, asociaciones de afiches, contenidos y registros de uso. Esta acción es permanente.`)) return
+    setBusy(true)
+    setError(null)
+    try {
+      await api.deleteCampaign(campaign.campaign_id)
+      if (onChanged) await onChanged()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const changeStatus = async (estado) => {
     setBusy(true)
@@ -59,6 +73,11 @@ export default function CampaignCard({ campaign, capabilities = [], onEdit, onTe
       </div>
 
       <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[#f0efe9]">
+        {hasCapability(capabilities, 'deleteCampaign') && (
+          <button onClick={deleteCampaign} disabled={busy} className="px-3.5 py-1.5 rounded-xl border border-red-200 text-red-700 text-xs font-semibold hover:bg-red-50 disabled:opacity-50">
+            Eliminar campaña
+          </button>
+        )}
         <button
           onClick={() => onTest(campaign)}
           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#1b4332] text-white text-xs font-semibold hover:bg-[#143527] transition"

@@ -1,6 +1,23 @@
 import { hasCapability } from '../permissions.js'
+import { useState } from 'react'
+import { api } from '../api.js'
 
-export default function Stores({ locales, campaigns, capabilities = [], onNew, onEdit }) {
+export default function Stores({ locales, campaigns, capabilities = [], onNew, onEdit, onChanged }) {
+  const [deleting, setDeleting] = useState(null)
+  const [error, setError] = useState(null)
+  const remove = async (local) => {
+    if (!window.confirm(`¿Eliminar el local «${local.nombre}»? Esta acción es permanente. Si tiene campañas asociadas, deberás eliminarlas primero.`)) return
+    setDeleting(local.id)
+    setError(null)
+    try {
+      await api.deleteLocal(local.id)
+      if (onChanged) await onChanged()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setDeleting(null)
+    }
+  }
   const countFor = (id) => campaigns.filter((c) => c.local_id === id).length
   const mayRegister = hasCapability(capabilities, 'registerLocal')
   const mayUpdate = hasCapability(capabilities, 'updateLocal')
@@ -19,6 +36,7 @@ export default function Stores({ locales, campaigns, capabilities = [], onNew, o
         )}
       </div>
 
+      {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
       {locales.length === 0 ? (
         <div className="card p-10 text-center text-[#657069]">No hay locales registrados.</div>
       ) : (
@@ -37,6 +55,11 @@ export default function Stores({ locales, campaigns, capabilities = [], onNew, o
                 )}
               </div>
               <span className="pill px-2.5 py-1 rounded-full text-xs font-semibold self-start">{l.rubro}</span>
+              {hasCapability(capabilities, 'deleteLocal') && (
+                <button onClick={() => remove(l)} disabled={deleting !== null} className="self-start px-3 py-1.5 rounded-lg border border-red-200 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">
+                  {deleting === l.id ? 'Eliminando…' : 'Eliminar local'}
+                </button>
+              )}
               <p className="text-sm text-[#4a5750]">{l.ubicacion}</p>
               {l.whatsapp && <p className="text-xs text-[#657069]">WhatsApp: {l.whatsapp}</p>}
               <p className="text-xs text-[#657069] line-clamp-2">{l.descripcion}</p>

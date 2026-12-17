@@ -99,12 +99,14 @@ export const api = {
   listLocales: () => request('/api/v1/admin/locales'),
   createLocal: (data) => request('/api/v1/admin/locales', { method: 'POST', body: data }),
   updateLocal: (id, data) => request(`/api/v1/admin/locales/${id}`, { method: 'PUT', body: data }),
+  deleteLocal: (id) => request(`/api/v1/admin/locales/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   // Campañas
   listCampaigns: (allVersions = false) =>
     request(`/api/v1/admin/campaigns${allVersions ? '?versions=all' : ''}`),
   listCampaignVersions: (id) => request(`/api/v1/admin/campaigns/${id}/versions`),
   createCampaign: (data) => request('/api/v1/admin/campaigns', { method: 'POST', body: data }),
+  deleteCampaign: (id) => request(`/api/v1/admin/campaigns/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   updateCampaignStatus: (id, estado, version) =>
     request(`/api/v1/admin/campaigns/${id}/status`, { method: 'PATCH', body: { estado, version } }),
   getNfcCampaignUrl: (id) => request(`/api/v1/admin/campaigns/${encodeURIComponent(id)}/nfc-link`),
