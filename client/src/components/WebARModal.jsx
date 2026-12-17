@@ -23,6 +23,7 @@ export default function WebARModal({ campaign, onClose, onEvent, accessMechanism
   const [fallbackOpen, setFallbackOpen] = useState(false)
   const [progress, setProgress] = useState('')
   const [freshCampaign, setFreshCampaign] = useState(null)
+  const [trackedContent, setTrackedContent] = useState(null)
   const [sheetH, setSheetH] = useState(45)
 
   const capabilities = useMemo(() => detectCapabilities(), [])
@@ -30,7 +31,7 @@ export default function WebARModal({ campaign, onClose, onEvent, accessMechanism
   const controllerRef = useRef(null)
   const dragRef = useRef(null)
 
-  const content = freshCampaign?.content || campaign.content
+  const content = trackedContent || freshCampaign?.content || campaign.content
   const local = freshCampaign?.local || campaign.local
 
   const onEventRef = useRef(onEvent)
@@ -48,6 +49,7 @@ export default function WebARModal({ campaign, onClose, onEvent, accessMechanism
       setStatus(details.message || 'Cámara lista · enfoca el afiche para reconocerlo')
       setPhase(PHASE.ACTIVE)
     } else if (state === WEBAR_STATES.CONTENIDO_VISIBLE) {
+      setTrackedContent(details.content || null)
       setTracked(true)
       setPhase(PHASE.ACTIVE)
       setNeedsPlay(Boolean(details.needsPlay))
@@ -92,6 +94,7 @@ export default function WebARModal({ campaign, onClose, onEvent, accessMechanism
   }, [])
 
   const startExperience = useCallback(async () => {
+    setTrackedContent(null)
     setError(null)
     setErrorType(null)
     setNeedsPlay(false)

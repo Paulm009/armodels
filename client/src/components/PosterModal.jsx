@@ -1,12 +1,15 @@
 import { useState } from 'react'
 import { api, assetUrl } from '../api.js'
 import { posterUrl } from '../lib.js'
+import PosterSelector from './PosterSelector.jsx'
 
 export default function PosterModal({ campaign, onBack, onClose }) {
   const [nfcStatus, setNfcStatus] = useState({ type: '', message: '' })
   const [nfcWriting, setNfcWriting] = useState(false)
-  const target = campaign.targets?.[0]
-  const posterSrc = target?.original_path ? assetUrl(target.original_path) : posterUrl(campaign)
+  const [selectedIndex, setSelectedIndex] = useState(0)
+  const targets = campaign.targets || []
+  const target = targets[selectedIndex] || targets[0]
+  const posterSrc = target?.original_path ? assetUrl(target.original_path) : posterUrl({ targets: target ? [target] : [] })
   const downloadSrc = target?.original_path ? assetUrl(target.original_path) : posterSrc
   const qrSrc = api.qrUrl(campaign.campaign_id, 512)
   const configuredUrl = target?.qr_access_url || ''
@@ -64,11 +67,12 @@ export default function PosterModal({ campaign, onBack, onClose }) {
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 flex flex-col items-center gap-4">
+          <PosterSelector targets={targets} selectedIndex={selectedIndex} onChange={setSelectedIndex} />
           <div className="w-full flex justify-center">
             {posterSrc ? (
               <img
                 src={posterSrc}
-                alt={`Afiche ${campaign.nombre}`}
+                alt={`Afiche ${selectedIndex + 1} de ${campaign.nombre}`}
                 className="max-h-[52vh] rounded-xl border border-[#e6e4dc] object-contain bg-white"
               />
             ) : (

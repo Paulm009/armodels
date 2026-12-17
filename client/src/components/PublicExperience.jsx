@@ -2,15 +2,18 @@ import { useCallback, useEffect, useState } from 'react'
 import { api, assetUrl } from '../api.js'
 import WebARModal from './WebARModal.jsx'
 import { statusLabel } from '../lib.js'
+import PosterSelector from './PosterSelector.jsx'
 
 export default function PublicExperience({ campaignId, accessMechanism = 'DIRECT_URL' }) {
   const [state, setState] = useState({ loading: true, data: null, error: null })
   const [webar, setWebar] = useState(false)
+  const [selectedIndex, setSelectedIndex] = useState(0)
 
   const load = useCallback(async () => {
     setState({ loading: true, data: null, error: null })
     try {
       const data = await api.getCampaign(campaignId)
+      setSelectedIndex(0)
       setState({ loading: false, data, error: null })
     } catch (err) {
       setState({ loading: false, data: null, error: err.message || 'Campaña no disponible.' })
@@ -45,8 +48,9 @@ export default function PublicExperience({ campaignId, accessMechanism = 'DIRECT
 
   const data = state.data
   const campaign = data.campaign
-  const content = campaign?.content
-  const target = campaign?.targets?.[0]
+  const targets = campaign?.targets || []
+  const target = targets[selectedIndex] || targets[0]
+  const content = campaign?.contents?.find((item) => item.imagen_objetivo_id === target?.id) || campaign?.content
   const isActive = data.status === 'ACTIVE' && data.showPromotionalMedia
 
   if (!isActive) {
@@ -71,11 +75,12 @@ export default function PublicExperience({ campaignId, accessMechanism = 'DIRECT
           {target?.original_path && (
             <img
               src={assetUrl(target.original_path)}
-              alt={`Afiche de ${campaign.nombre}`}
-              className="w-full max-h-72 object-cover bg-[#f1f3ef]"
+              alt={`Afiche ${selectedIndex + 1} de ${campaign.nombre}`}
+              className="w-full max-h-96 object-contain bg-[#f1f3ef]"
             />
           )}
           <div className="p-6 space-y-4">
+            <PosterSelector targets={targets} selectedIndex={selectedIndex} onChange={setSelectedIndex} />
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h1 className="font-display font-extrabold text-2xl text-[#18241e]">{campaign?.nombre || 'Promoción'}</h1>
