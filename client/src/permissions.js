@@ -23,6 +23,10 @@ export function canChangeCampaignStatus(capabilities) {
   return hasCapability(capabilities, 'updateCampaignStatus')
 }
 
+export function canPublishCampaign(capabilities) {
+  return hasCapability(capabilities, 'publishCampaign')
+}
+
 export function roleLabel(role) {
   return ROLE_LABELS[role] || role || 'Rol desconocido'
 }

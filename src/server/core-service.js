@@ -274,7 +274,7 @@ class PaseoAranjuezCoreService {
       err.statusCode = 403
       throw err
     }
-    if (estado === 'PUBLICADA' && !can(userRole, 'updateCampaignStatus')) {
+    if (estado === 'PUBLICADA' && !can(userRole, 'publishCampaign')) {
       const err = new Error('Solo Gerencia puede publicar una campaña. Guárdala en preparación para su aprobación.')
       err.statusCode = 403
       throw err
@@ -660,6 +660,7 @@ class PaseoAranjuezCoreService {
 
   async updateCampaignStatus(campaignId, estado, userRole = 'DIRECCION_MARKETING', expectedVersion = null) {
     this.authorizeAdminOperation(userRole, 'updateCampaignStatus')
+    if (estado === 'PUBLICADA') this.authorizeAdminOperation(userRole, 'publishCampaign')
     validateCampaignIdParam(campaignId)
     if (!CAMPAIGN_STATES.includes(estado)) {
       const err = new Error(`El estado '${estado}' no es válido. Usa EN_PREPARACION, PUBLICADA o ARCHIVADA.`)

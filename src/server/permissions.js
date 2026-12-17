@@ -36,12 +36,16 @@ const ROLE_CAPABILITIES = {
     ...BASE_READ,
     'viewAllVersions',
     'updateCampaignStatus',
+    'publishCampaign',
   ]),
 }
 
 // Gerencia puede realizar todas las operaciones del sistema, incluidas las
 // asignadas normalmente a Marketing, Producción y Diseño, y Tecnología.
 ROLE_CAPABILITIES.GERENCIA = new Set(Object.values(ROLE_CAPABILITIES).flatMap((capabilities) => Array.from(capabilities)))
+ROLE_CAPABILITIES.DIRECCION_MARKETING = new Set(
+  Array.from(ROLE_CAPABILITIES.GERENCIA).filter((operation) => operation !== 'publishCampaign')
+)
 
 const ROLE_LABELS = {
   DIRECCION_MARKETING: 'Dirección de Marketing',

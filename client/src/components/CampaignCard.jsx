@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { api } from '../api.js'
-import { canChangeCampaignStatus, canEditCampaign } from '../permissions.js'
+import { canChangeCampaignStatus, canEditCampaign, canPublishCampaign } from '../permissions.js'
 import { statusLabel, statusClass, mediaTypeLabel, posterUrl } from '../lib.js'
 
 export default function CampaignCard({ campaign, capabilities = [], onEdit, onTest, onChanged }) {
@@ -73,7 +73,7 @@ export default function CampaignCard({ campaign, capabilities = [], onEdit, onTe
             Editar
           </button>
         )}
-        {canChangeStatus && campaign.estado !== 'PUBLICADA' && (
+        {canPublishCampaign(capabilities) && campaign.estado !== 'PUBLICADA' && (
           <button
             onClick={() => changeStatus('PUBLICADA')}
             disabled={busy}

@@ -14,6 +14,7 @@ const vm = require('vm')
 const sharp = require('sharp')
 const { PaseoAranjuezCoreService } = require('../src/server/core-service')
 const { D1Repository } = require('../src/server/d1')
+const { capabilitiesFor } = require('../src/server/permissions')
 const { hashPassword, verifyPassword } = require('../src/server/auth')
 const { build8thWallTargetMetadata } = require('../scripts/prepare-image-targets')
 
@@ -420,6 +421,10 @@ async function runValidationSuite(runtime) {
       /Solo Gerencia/i
     )
     assert.doesNotThrow(() => service.authorizeAdminOperation('GERENCIA', 'updateCampaignStatus'))
+    assert.doesNotThrow(() => service.authorizeAdminOperation('GERENCIA', 'publishCampaign'))
+    assert.deepStrictEqual(capabilitiesFor('DIRECCION_MARKETING'),
+      capabilitiesFor('GERENCIA').filter((operation) => operation !== 'publishCampaign'))
+    assert.throws(() => service.authorizeAdminOperation('DIRECCION_MARKETING', 'publishCampaign'), { statusCode: 403 })
   })
 
   // PRUEBA 19: RBAC - Producción gestiona assets, Community no
@@ -765,9 +770,12 @@ async function runValidationSuite(runtime) {
     await assert.rejects(() => service.saveCampaign({
       ...editableCampaign, estado: 'EN_PREPARACION', fecha_inicio: boliviaDateOffset(-2),
     }, 'DIRECCION_MARKETING'), /anterior a hoy/i)
-    await assert.rejects(() => service.saveCampaign({
+    const archived = await service.saveCampaign({
       ...editableCampaign, estado: 'ARCHIVADA',
-    }, 'DIRECCION_MARKETING'), { statusCode: 403 })
+    }, 'DIRECCION_MARKETING')
+    assert.strictEqual(archived.estado, 'ARCHIVADA')
+    await service.updateCampaignStatus(editableCampaign.campaign_id, 'EN_PREPARACION', 'DIRECCION_MARKETING')
+    await service.updateCampaignStatus(editableCampaign.campaign_id, 'ARCHIVADA', 'DIRECCION_MARKETING')
     assert.strictEqual((await service.getActiveCampaignForVisitor(editableCampaign.campaign_id)).status, 'NOT_PUBLISHED')
   })
 

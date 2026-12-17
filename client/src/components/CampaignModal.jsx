@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, assetUrl } from '../api.js'
-import { canChangeCampaignStatus, hasCapability } from '../permissions.js'
+import { canChangeCampaignStatus, canPublishCampaign, hasCapability } from '../permissions.js'
 import {
   addDaysISO,
   hasErrors,
@@ -95,7 +95,8 @@ export default function CampaignModal({ editing, locales, capabilities = [], onC
 
   const canUploadTarget = hasCapability(capabilities, 'createImageTarget')
   const canUploadMedia = hasCapability(capabilities, 'storeMedia')
-  const canPublish = canChangeCampaignStatus(capabilities)
+  const canPublish = canPublishCampaign(capabilities)
+  const canChangeStatus = canChangeCampaignStatus(capabilities)
   const editingTargetNames = new Set((editing?.targets || []).map((target) => target.nombre_tecnico))
   const isTargetForCampaign = (target) => belongsToCampaign(target, campaignId) || editingTargetNames.has(target?.name)
 
@@ -236,8 +237,11 @@ export default function CampaignModal({ editing, locales, capabilities = [], onC
     const errors = validateCampaignInput({ ...form, campaign_id: campaignId }, {
       originalStartDate: editing?.fecha_inicio,
     })
-    if (form.estado !== 'EN_PREPARACION' && !canPublish) {
-      errors.estado = 'Solo Gerencia puede publicar o archivar una campaña.'
+    if (form.estado === 'PUBLICADA' && !canPublish) {
+      errors.estado = 'Solo Gerencia puede aprobar y publicar una campaña.'
+    }
+    if (form.estado === 'ARCHIVADA' && !canChangeStatus) {
+      errors.estado = 'No tienes permiso para archivar una campaña.'
     }
     setFieldErrors(errors)
     if (hasErrors(errors)) {
@@ -356,7 +360,7 @@ export default function CampaignModal({ editing, locales, capabilities = [], onC
               >
                 <option value="EN_PREPARACION">En preparación</option>
                 {canPublish && <option value="PUBLICADA">Publicada</option>}
-                {canPublish && <option value="ARCHIVADA">Archivada</option>}
+                {canChangeStatus && <option value="ARCHIVADA">Archivada</option>}
               </select>
             </Field>
             <Field label="Fecha inicio" error={fieldErrors.fecha_inicio}>
@@ -478,7 +482,7 @@ export default function CampaignModal({ editing, locales, capabilities = [], onC
               </div>
             ) : (
               <p className="mt-2 text-[11px] text-[#657069]">
-                La subida de afiches la realiza Producción y Diseño o Gerencia. Aquí solo seleccionas un objetivo existente.
+                Selecciona un afiche existente. Tu rol no tiene permiso para subir afiches.
               </p>
             )}
             {fieldErrors.target_file && <p className="text-[11px] text-red-700">{fieldErrors.target_file}</p>}
